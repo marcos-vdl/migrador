@@ -1,5 +1,5 @@
 # 💾 Migrador de Planilhas para SQL
-
+Ate aqui o senhor nos ajudou !
 [![Testes](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml/badge.svg)](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml)
 [![Release](https://img.shields.io/github/v/release/marcos-vdl/migrador)](https://github.com/marcos-vdl/migrador/releases/latest)
 [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-green)](LICENSE)
