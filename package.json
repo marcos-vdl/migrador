@@ -1,31 +1,51 @@
 {
   "name": "migrador-planilhas-sql",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Migrador de planilhas Excel/CSV para scripts SQL (SQL Server, MySQL e PostgreSQL)",
   "main": "main.js",
-  "author": "Marcos Dutra",
+  "author": {
+    "name": "Marcos Dutra",
+    "email": "marcos.viniciusdl@hotmail.com",
+    "url": "https://devmarcosdutra.netlify.app"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/marcos-vdl/migrador.git"
+  },
+  "homepage": "https://github.com/marcos-vdl/migrador",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "electron .",
-    "build": "cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder"
+    "test": "node --test \"test/*.test.js\"",
+    "build": "electron-builder --win",
+    "release": "electron-builder --win --publish always"
   },
   "dependencies": {
-    "express": "^4.19.2",
-    "multer": "^1.4.5-lts.1",
-    "xlsx": "^0.18.5"
+    "electron-updater": "^6.8.0",
+    "express": "^5.1.0",
+    "multer": "^2.0.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "cross-env": "^7.0.3",
-    "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron": "^45.0.0",
+    "electron-builder": "^26.0.12",
+    "pg": "^8.16.0"
   },
   "build": {
-    "appId": "com.maxdata.migradorsql",
+    "appId": "com.marcosdutra.migradorsql",
     "productName": "Migrador de Planilhas SQL",
+    "copyright": "Copyright © 2026 Marcos Dutra",
     "files": [
       "main.js",
       "preload.js",
+      "atualizacao.js",
       "server.js",
+      "package.json",
+      "src/**/*",
       "public/**/*"
     ],
     "win": {
@@ -34,7 +54,14 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Migrador-de-Planilhas-SQL-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "marcos-vdl",
+      "repo": "migrador",
+      "releaseType": "release"
     }
   }
 }

@@ -1,0 +1,75 @@
+name: Release automática
+
+# Só vira versão o commit cuja mensagem COMEÇA com "Atualização". Exemplo:
+#   git commit -m "Atualização: corrige leitura de datas no CSV"
+# Os números sobem sozinhos: 1.2.0 -> 1.2.1 -> ... -> 1.2.9 -> 1.3.0 (regra em scripts/versao.js).
+# O workflow roda os testes, gera o instalador do Windows e cria a release, com as
+# mensagens dos commits como notas. Os apps instalados oferecem a atualização.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Uma release por vez, na ordem dos pushes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  decidir:
+    runs-on: ubuntu-latest
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+      publicar: ${{ steps.versao.outputs.publicar }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # histórico e tags completos, para contar os commits
+      - name: Calcular a versão
+        id: versao
+        run: |
+          node scripts/versao.js | tee -a "$GITHUB_OUTPUT"
+
+  instalador-windows:
+    needs: decidir
+    if: needs.decidir.outputs.publicar == 'sim'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSAO: ${{ needs.decidir.outputs.versao }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+
+      - name: Preparar a versão e as notas
+        run: |
+          node scripts/versao.js --aplicar
+          node scripts/versao.js --notas > notas.md
+          cat notas.md
+
+      - name: Criar a tag
+        run: |
+          git tag "v$VERSAO"
+          git push origin "v$VERSAO"
+
+      - name: Gerar e publicar o instalador
+        run: npx electron-builder --win --publish always
+
+      - name: Colocar as notas na release
+        run: gh release edit "v$VERSAO" --notes-file notas.md

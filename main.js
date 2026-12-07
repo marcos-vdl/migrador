@@ -1,14 +1,60 @@
-// Processo PRINCIPAL do Electron — é Node.js puro (sem DOM, sem HTML).
-// É aqui que criamos a janela nativa e subimos o backend Express.
+// Processo principal do Electron: cria as janelas e sobe o backend local.
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
-const { iniciarServidor } = require('./server.js');
+const { iniciarServidor, HOST } = require('./server.js');
+const { configurarAtualizacoes } = require('./atualizacao.js');
 
 const PORTA_DESEJADA = Number(process.env.PORT) || 3000;
 const TEMPO_MINIMO_SPLASH_MS = 2200;
 
-let janelaPrincipal;
-let janelaSplash;
+let janelaPrincipal = null;
+let janelaSplash = null;
+let enderecoApp = null;
+
+// Só uma instância do app: abrir de novo traz a janela que já está aberta para a frente,
+// em vez de subir um segundo servidor e uma segunda janela.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!janelaPrincipal) return;
+    if (janelaPrincipal.isMinimized()) janelaPrincipal.restore();
+    janelaPrincipal.show();
+    janelaPrincipal.focus();
+  });
+  app.whenReady().then(iniciar);
+}
+
+const opcoesSeguras = {
+  nodeIntegration: false,
+  contextIsolation: true,
+  sandbox: true,
+  webSecurity: true
+};
+
+// Links externos (ex: o do portfólio) abrem no navegador, e só se forem https.
+// Qualquer outro protocolo (file://, ms-*, etc.) é ignorado.
+function abrirExterno(url) {
+  try {
+    if (new URL(url).protocol === 'https:') shell.openExternal(url);
+  } catch { /* URL inválida: ignora */ }
+}
+
+function protegerJanela(janela) {
+  janela.webContents.setWindowOpenHandler(({ url }) => {
+    abrirExterno(url);
+    return { action: 'deny' };
+  });
+  // A janela nunca navega para fora do próprio app.
+  janela.webContents.on('will-navigate', (evento, url) => {
+    if (!enderecoApp || !url.startsWith(enderecoApp)) {
+      evento.preventDefault();
+      abrirExterno(url);
+    }
+  });
+  // O app não pede câmera, microfone, localização, notificações...
+  janela.webContents.session.setPermissionRequestHandler((wc, permissao, callback) => callback(false));
+}
 
 function criarSplash() {
   janelaSplash = new BrowserWindow({
@@ -16,41 +62,32 @@ function criarSplash() {
     height: 280,
     frame: false,
     resizable: false,
-    movable: true,
     alwaysOnTop: true,
     backgroundColor: '#008080',
     icon: path.join(__dirname, 'public', 'icon.ico'),
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true
-    }
+    webPreferences: opcoesSeguras
   });
-
+  protegerJanela(janelaSplash);
   janelaSplash.loadFile(path.join(__dirname, 'public', 'splash.html'));
   janelaSplash.center();
   janelaSplash.setMenuBarVisibility(false);
 }
 
-async function criarJanela() {
-  criarSplash();
-  const inicioSplash = Date.now();
+// Os botões da barra estilo Windows 98 pedem minimizar/maximizar/fechar por IPC.
+// Só aceitamos o pedido se ele vier da janela principal.
+function registrarControlesDeJanela() {
+  const daJanelaPrincipal = (evento) => janelaPrincipal && evento.sender === janelaPrincipal.webContents;
+  ipcMain.on('janela-minimizar', (e) => { if (daJanelaPrincipal(e)) janelaPrincipal.minimize(); });
+  ipcMain.on('janela-maximizar', (e) => {
+    if (!daJanelaPrincipal(e)) return;
+    if (janelaPrincipal.isMaximized()) janelaPrincipal.unmaximize();
+    else janelaPrincipal.maximize();
+  });
+  ipcMain.on('janela-fechar', (e) => { if (daJanelaPrincipal(e)) janelaPrincipal.close(); });
+}
 
-  // Tenta subir o servidor na porta desejada; se estiver ocupada (ex: uma instância
-  // antiga que ficou presa), tenta automaticamente as próximas (3001, 3002...) —
-  // sem precisar caçar processo no Gerenciador de Tarefas toda vez.
-  let porta;
-  try {
-    const resultado = await iniciarServidor(PORTA_DESEJADA);
-    porta = resultado.porta;
-  } catch (err) {
-    if (janelaSplash) janelaSplash.close();
-    dialog.showErrorBox(
-      'Erro ao iniciar o servidor',
-      `Não foi possível subir o servidor interno do app.\n\n${err.message}`
-    );
-    app.quit();
-    return;
-  }
+async function criarJanelaPrincipal(porta, inicioSplash) {
+  enderecoApp = `http://${HOST}:${porta}/`;
 
   janelaPrincipal = new BrowserWindow({
     width: 900,
@@ -58,67 +95,52 @@ async function criarJanela() {
     minWidth: 700,
     minHeight: 600,
     title: 'Migrador de Planilhas para SQL',
-    backgroundColor: '#c0c0c0', // mesma cor de fundo do container do index.html
-    icon: path.join(__dirname, 'public', 'icon.ico'), // ícone do app (barra de tarefas, Alt+Tab, atalho)
-    frame: false, // remove a barra de título nativa do Windows — a barra Win98 do index.html vira a única
-    show: false, // só aparece depois que a splash sumir, pra não "piscar" as duas juntas
-    webPreferences: {
-      nodeIntegration: false,  // a página carregada NÃO tem acesso direto ao Node (segurança)
-      contextIsolation: true,
-      preload: path.join(__dirname, 'preload.js')
-    }
+    backgroundColor: '#c0c0c0',
+    icon: path.join(__dirname, 'public', 'icon.ico'),
+    frame: false,
+    show: false,
+    webPreferences: { ...opcoesSeguras, preload: path.join(__dirname, 'preload.js') }
   });
+  protegerJanela(janelaPrincipal);
+  janelaPrincipal.setMenuBarVisibility(false);
 
-  // Sem barra nativa, é a própria página que precisa poder minimizar/maximizar/fechar
-  // a janela. O preload expõe window.electronAPI pra isso, e aqui a gente escuta os pedidos.
-  ipcMain.on('janela-minimizar', () => janelaPrincipal.minimize());
-  ipcMain.on('janela-maximizar', () => {
-    if (janelaPrincipal.isMaximized()) janelaPrincipal.unmaximize();
-    else janelaPrincipal.maximize();
-  });
-  ipcMain.on('janela-fechar', () => janelaPrincipal.close());
-
-  janelaPrincipal.setMenuBarVisibility(false); // remove o menu padrão (Arquivo/Editar/Ver...)
-
-  // Sem isso, clicar em um link com target="_blank" (como o do portfólio no rodapé)
-  // abriria uma segunda janela do próprio Electron. Aqui a gente intercepta,
-  // cancela essa janela e manda o link pro navegador padrão do usuário.
-  janelaPrincipal.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  // Assim que o conteúdo estiver pronto pra mostrar, espera o tempo mínimo da
-  // splash (pra não "piscar" rápido demais se o servidor subir muito rápido),
-  // troca a splash pela janela principal.
   janelaPrincipal.once('ready-to-show', () => {
-    const tempoDecorrido = Date.now() - inicioSplash;
-    const espera = Math.max(0, TEMPO_MINIMO_SPLASH_MS - tempoDecorrido);
-
+    const espera = Math.max(0, TEMPO_MINIMO_SPLASH_MS - (Date.now() - inicioSplash));
     setTimeout(() => {
-      if (janelaSplash) {
-        janelaSplash.close();
-        janelaSplash = null;
-      }
+      if (janelaSplash) { janelaSplash.close(); janelaSplash = null; }
       janelaPrincipal.show();
     }, espera);
   });
+  janelaPrincipal.on('closed', () => { janelaPrincipal = null; });
 
-  // Agora sim: o servidor já está confirmadamente escutando nesta porta.
-  janelaPrincipal.loadURL(`http://localhost:${porta}`);
-
-  // Descomente a linha abaixo durante o desenvolvimento pra abrir o DevTools automaticamente
-  // janelaPrincipal.webContents.openDevTools();
+  await janelaPrincipal.loadURL(enderecoApp);
 }
 
-app.whenReady().then(criarJanela);
+let porta = null;
 
-// Comportamento padrão de app desktop: fecha o processo ao fechar a última janela
-// (no Mac, por convenção, os apps costumam continuar "vivos" na dock — daí o check da plataforma)
+async function iniciar() {
+  registrarControlesDeJanela();
+  configurarAtualizacoes(() => janelaPrincipal);
+  criarSplash();
+  const inicioSplash = Date.now();
+
+  try {
+    ({ porta } = await iniciarServidor(PORTA_DESEJADA));
+  } catch (err) {
+    if (janelaSplash) janelaSplash.close();
+    dialog.showErrorBox('Erro ao iniciar', `Não foi possível iniciar o servidor interno do app.\n\n${err.message}`);
+    app.quit();
+    return;
+  }
+
+  await criarJanelaPrincipal(porta, inicioSplash);
+}
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+// macOS: clicar no ícone do dock reabre a janela, reaproveitando o servidor que já está no ar.
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) criarJanela();
+  if (!janelaPrincipal && porta) criarJanelaPrincipal(porta, Date.now() - TEMPO_MINIMO_SPLASH_MS);
 });

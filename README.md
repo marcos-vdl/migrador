@@ -1,82 +1,142 @@
 # 💾 Migrador de Planilhas para SQL
 
-Aplicativo desktop que transforma planilhas Excel/CSV em scripts SQL prontos para migração de dados — sem precisar escrever uma linha de `INSERT` na mão.
+[![Testes](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml/badge.svg)](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml)
+[![Release](https://img.shields.io/github/v/release/marcos-vdl/migrador)](https://github.com/marcos-vdl/migrador/releases/latest)
+[![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-green)](LICENSE)
 
-> Feito para resolver um problema real do dia a dia: migrar dados de clientes entre sistemas diferentes (ERPs, bancos legados, planilhas soltas) de forma rápida, segura e sem depender de ferramentas pagas de ETL.
+Aplicativo desktop que transforma planilhas Excel/CSV em scripts SQL prontos para migrar dados para **SQL Server**, **MySQL/MariaDB** ou **PostgreSQL**, sem escrever um `INSERT` na mão.
 
-## ✨ Funcionalidades
-- 🎨 **Interface Vintage / Retrô (Windows 98)** — design icônico com estilo clássico dos sistemas operacionais dos anos 90 para uma experiência nostálgica e diferenciada
-- 📤 **Upload de planilha** (`.xlsx`, `.xls`, `.csv`) com detecção automática das colunas
-- 🎯 **Seleção de colunas** — escolha exatamente o que entra na migração
-- 🔑 **Coluna chave configurável** — define qual coluna identifica um registro único
-- 🗄️ **3 bancos suportados** — SQL Server, MySQL/MariaDB e PostgreSQL
-- ⚙️ **3 modos de migração**:
-  - **Criar do Zero** — recria a tabela e insere tudo
-  - **Apenas Inserir** — faz UPSERT (preserva o que já existe, insere o que é novo)
-  - **Substituir Dados** — limpa a tabela e insere os dados atualizados
-- 🔎 **Script de consulta** — gera automaticamente um SQL para rodar no banco de destino e descobrir a estrutura real da tabela (colunas e tipos), sem precisar de conexão direta
-- 🔗 **Mapeamento de colunas** — liga colunas da planilha a colunas com nomes diferentes no banco de destino (ex: `Id` → `cliId`)
-- 🧠 **Tipagem inteligente** — detecta datas reais, protege códigos com zero à esquerda (NCM, CEST, código de barras) e usa os tipos reais do banco quando informados
-- 📦 **Scripts em blocos** — divide migrações grandes em blocos copiáveis separadamente, cada um funcionando de forma independente
-- 🛡️ **Resiliente a erros** — se uma linha falhar, o banco registra o erro e segue para as próximas, em vez de travar a migração inteira
-- 🖥️ **App desktop nativo** (Windows) via Electron, com splash screen e instalador próprio
+> Nasceu de um problema real: o migrador que eu usava no trabalho falhou e a migração inteira teve que ser feita à mão, com scripts. Em vez de repetir isso, automatizei.
 
-## 🖼️ Capturas de tela
+| Planilha e colunas | Mapeamento | Resultado com avisos |
+|---|---|---|
+| ![Planilha e colunas](image.png) | ![Mapeamento de colunas](image-1.png) | ![Resultado com avisos](image-2.png) |
 
-![alt text](image.png) ![alt text](image-1.png) ![alt text](image-2.png)
+## ⬇️ Baixar
+
+Baixe o instalador na [última release](https://github.com/marcos-vdl/migrador/releases/latest). Quem instala não precisa de Node.js.
+
+> **"O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital paga, então o SmartScreen avisa na primeira vez. Clique em **Mais informações → Executar assim mesmo**. O código é aberto e o instalador é gerado pelo GitHub Actions a partir deste repositório.
+>
+> **Tinha a versão 1.0?** Desinstale-a antes. A 1.2 tem um identificador novo e seria instalada ao lado da antiga.
+
+## ✨ O que ele faz
+
+- 📤 Lê `.xlsx`, `.xls` e `.csv` (inclusive CSV em ANSI do Excel brasileiro), com **escolha da aba**
+- 🎯 Você escolhe as colunas e a **coluna chave**
+- 🔗 **Mapeia colunas** com nomes diferentes no banco (ex: `Id` → `cliId`)
+- 🔎 Gera um **script de consulta** para descobrir os tipos reais da tabela de destino, sem precisar conectar no banco
+- ⚙️ Três modos:
+  - **Criar do zero**: cria a tabela (com chave primária e os tipos certos) e insere tudo
+  - **Apenas inserir**: UPSERT, atualiza o que existe e insere o que é novo
+  - **Substituir dados**: apaga os dados atuais e insere os da planilha, tudo ou nada
+- 🧯 **Se uma linha der erro**, você escolhe:
+  - **Pular a linha e continuar**: no SQL Server cada linha fica num `TRY/CATCH`, e no PostgreSQL num bloco `DO`. O motivo do erro aparece nas mensagens do banco, com o número da linha da planilha.
+  - **Desfazer tudo**: o script roda numa transação, e se algo falhar nada é gravado.
+- 🧠 **Converte os dados sem estragar:**
+  - códigos com zero à esquerda (NCM, CEST, código de barras) continuam texto, inclusive quando o zero vem do formato da célula no Excel
+  - números no formato brasileiro (`1.234,56`) ou americano (`1,234.56`)
+  - `0x1A` e `12E4` não viram número por engano
+  - datas `25/12/2024` viram data sem ambiguidade de idioma
+  - `sim/não`, `true/false` e `1/0` em colunas `bit`/`boolean`
+- ⚠️ **Nada some em silêncio:** valor que não dá para converter vai como `NULL` e aparece numa lista com linha, coluna e motivo
+- 📦 Scripts grandes divididos em blocos de 500 linhas para copiar, ou o script completo em `.sql`
+- 🔄 **Atualização automática:** ao abrir (e a cada 24h aberto), o app consulta a última release no GitHub. Se houver versão nova, pergunta se quer atualizar, baixa, confere o hash do instalador e reinicia já atualizado. Também tem o link "Verificar atualizações" no rodapé.
+- 🎨 Interface retrô inspirada no **Windows 98**
+
+## 🛡️ Segurança
+
+- O servidor interno escuta só em `127.0.0.1`: nada fica exposto na rede.
+- Nomes de tabelas e colunas são escapados no SQL; um cabeçalho como `id]; DROP TABLE x;--` vira só um nome de coluna.
+- Conteúdo da planilha nunca entra na tela como HTML, e a página tem Content-Security-Policy.
+- Electron com `contextIsolation`, `sandbox`, sem `nodeIntegration`, links externos só em `https://` e uma instância só do app.
 
 ## 🛠️ Tecnologias
 
-- **Backend:** Node.js + Express
-- **Leitura de planilhas:** [SheetJS (xlsx)](https://sheetjs.com/)
-- **Upload:** Multer
-- **Desktop:** Electron
-- **Frontend:** HTML/CSS/JS puro (sem framework), com um visual retrô inspirado no Windows 98
+Node.js, Express, [SheetJS](https://sheetjs.com/), Multer, Electron e electron-builder. A tela é HTML, CSS e JavaScript puro.
 
-## 🚀 Rodando localmente
+## 🚀 Rodando a partir do código
 
 ```bash
-# instalar dependências
 npm install
-
-# rodar como app web (abre em http://localhost:3000)
-npm start
-
-# rodar como app desktop (Electron)
-npm install --save-dev electron electron-builder
-npm run dev
+npm start      # versão web em http://127.0.0.1:3000
+npm run dev    # app desktop (Electron)
+npm test       # testes automatizados
 ```
 
-## 📦 Gerando o instalador (.exe)
+Para ver a janela de atualização sem publicar nada (simulação):
 
 ```bash
-npm run build
+MIGRADOR_SIMULAR_ATUALIZACAO=1 npm run dev          # Linux/macOS
+$env:MIGRADOR_SIMULAR_ATUALIZACAO=1; npm run dev    # PowerShell no Windows
 ```
 
-O instalador é gerado em `dist/`, pronto para distribuir — quem for instalar não precisa ter Node.js nem conhecimento técnico.
+Para rodar também os testes de integração num PostgreSQL de verdade:
 
-## 📁 Estrutura do projeto
+```bash
+MIGRADOR_PG_URL=postgres://usuario:senha@localhost:5432/banco_de_teste npm test
+```
+
+## 📦 Gerando o instalador
+
+```bash
+npm run build   # gera o instalador em dist/
+```
+
+### Versões automáticas
+
+**Só vira versão o commit cuja mensagem começa com `Atualização`.** O número sobe sozinho:
+
+```bash
+git commit -m "Atualização: corrige leitura de datas no CSV"   # vira versão (ex: 1.2.1)
+git commit -m "ajusta README"                                  # não vira versão
+```
 
 ```
-migrador-web/
-├── main.js          # Processo principal do Electron (janela, splash, IPC)
-├── preload.js        # Ponte segura entre a janela e o processo principal
-├── server.js          # Backend Express: leitura da planilha e geração do SQL
-├── package.json
-└── public/
-    ├── index.html    # Interface do app
-    ├── splash.html    # Tela de abertura
-    ├── icon.ico
-    └── icon.png
+1.2.0 → 1.2.1 → ... → 1.2.9 → 1.3.0 → 1.3.1 → ...
+```
+
+- No push, o GitHub Actions calcula o número (`scripts/versao.js`), roda os testes, gera o instalador e publica a release.
+- As **mensagens dos commits** desde a última versão (sem o "Atualização:") viram as notas que aparecem na janela de atualização do app.
+- Commits sem o prefixo entram na próxima versão, mas sozinhos não geram release.
+- Também vale `atualização` minúsculo e `Atualizacao` sem acento.
+- Para dar um salto grande (ex: `2.0.0`), mude `"version"` no `package.json` para `2.0.0` e faça um commit de atualização.
+
+Para ver qual seria a próxima versão e as notas:
+
+```bash
+node scripts/versao.js
+node scripts/versao.js --notas
+```
+
+## 📁 Estrutura
+
+```
+migrador/
+├── main.js              # Electron: janelas, splash, segurança
+├── preload.js           # ponte mínima entre a tela e o Electron (janela e atualização)
+├── atualizacao.js       # atualização automática pelas releases do GitHub
+├── server.js            # API local (Express): leitura da planilha e geração do SQL
+├── src/
+│   ├── gerador.js       # regras de conversão e montagem do script (sem dependências)
+│   ├── planilha.js      # leitura de .xlsx, .xls e .csv
+│   ├── notas.js         # notas da release em texto simples
+│   └── erros.js
+├── public/
+│   ├── index.html       # tela
+│   ├── app.js           # lógica da tela
+│   └── splash.html
+├── scripts/versao.js    # cálculo automático da versão pelos commits
+├── test/                # testes (node:test)
+└── .github/workflows/   # testes e release automáticos
 ```
 
 ## 👤 Autor
 
-**Marcos Dutra**
-Desenvolvedor Full Stack  — sistemas ERP e módulos fiscais (NF-e, NFC-e, NFS-e, CT-e)
+**Marcos Dutra**, desenvolvedor full stack (C# .NET, PostgreSQL, Flutter), com vivência em ERP e módulos fiscais (NF-e, NFC-e, NFS-e, CT-e).
 
-🔗 [devmarcosdutra.netlify.app](https://devmarcosdutra.netlify.app)
+🔗 [devmarcosdutra.netlify.app](https://devmarcosdutra.netlify.app) · [LinkedIn](https://www.linkedin.com/in/marcosvdlima)
 
 ## 📄 Licença
 
-Este projeto está sob a licença MIT — sinta-se livre para usar, estudar e adaptar.
+[MIT](LICENSE): pode usar, estudar e adaptar.

@@ -1,0 +1,101 @@
+// Roda os scripts gerados num PostgreSQL de verdade.
+// Só executa se a variável MIGRADOR_PG_URL estiver definida, por exemplo:
+//   MIGRADOR_PG_URL=postgres://postgres:postgres@localhost:5432/migrador_teste npm test
+// O script inteiro é enviado de uma vez, como fazem o pgAdmin e o DBeaver.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { gerarSqlScript } = require('../src/gerador');
+
+const URL_PG = process.env.MIGRADOR_PG_URL;
+const opcoes = { skip: URL_PG ? false : 'defina MIGRADOR_PG_URL para rodar' };
+
+let cliente;
+const avisos = [];
+
+test.before(async () => {
+  if (!URL_PG) return;
+  const { Client } = require('pg');
+  cliente = new Client({ connectionString: URL_PG });
+  await cliente.connect();
+  cliente.on('notice', (n) => avisos.push(n.message));
+  await cliente.query('DROP SCHEMA IF EXISTS migrador_teste CASCADE; CREATE SCHEMA migrador_teste;');
+});
+
+test.after(async () => {
+  if (!cliente) return;
+  await cliente.query('DROP SCHEMA IF EXISTS migrador_teste CASCADE;');
+  await cliente.end();
+});
+
+const rodar = (linhas, cfg) => cliente.query(gerarSqlScript(linhas, { banco: 'postgres', ...cfg }).sqlCompleto);
+const contar = async (tabela) => Number((await cliente.query(`SELECT count(*) FROM ${tabela}`)).rows[0].count);
+
+test('Criar do zero: tipos e valores certos', opcoes, async () => {
+  await rodar([
+    { id: 1, nome: "O'Brien", preco: '0,12345', ncm: '01012100', ativo: true, data: '25/12/2024' },
+    { id: 2, nome: 'São Paulo', preco: '1.234,5', ncm: '02013000', ativo: false, data: '01/01/2025' }
+  ], { nomeTabela: 'migrador_teste.produto', modo: 'criar' });
+
+  const r = await cliente.query('SELECT * FROM migrador_teste.produto ORDER BY id');
+  assert.equal(r.rows.length, 2);
+  assert.equal(r.rows[0].nome, "O'Brien");
+  assert.equal(r.rows[0].preco, '0.12345');
+  assert.equal(r.rows[1].preco, '1234.50000');
+  assert.equal(r.rows[0].ncm, '01012100');
+  assert.equal(r.rows[0].ativo, true);
+  const pk = await cliente.query(`SELECT 1 FROM information_schema.table_constraints
+    WHERE table_schema = 'migrador_teste' AND table_name = 'produto' AND constraint_type = 'PRIMARY KEY'`);
+  assert.equal(pk.rows.length, 1);
+});
+
+test('Apenas inserir + "pular a linha": a linha ruim é pulada e as outras entram', opcoes, async () => {
+  await cliente.query('CREATE TABLE migrador_teste.estoque (id int PRIMARY KEY, qtd int NOT NULL)');
+  avisos.length = 0;
+  await rodar([{ id: 1, qtd: 5 }, { id: 2, qtd: 'cinco' }, { id: 3, qtd: 7 }],
+    { nomeTabela: 'migrador_teste.estoque', modo: 'inserir', aoErro: 'continuar' });
+
+  assert.equal(await contar('migrador_teste.estoque'), 2);
+  assert.ok(avisos.some(a => a.startsWith('Linha 3 da planilha:')), 'deve avisar a linha 3');
+
+  // Rodar de novo com valores novos atualiza (UPSERT) em vez de duplicar.
+  await rodar([{ id: 1, qtd: 50 }], { nomeTabela: 'migrador_teste.estoque', modo: 'inserir' });
+  const r = await cliente.query('SELECT qtd FROM migrador_teste.estoque WHERE id = 1');
+  assert.equal(r.rows[0].qtd, 50);
+});
+
+test('"Desfazer tudo": um erro não grava nada', opcoes, async () => {
+  await cliente.query('CREATE TABLE migrador_teste.caixa (id int PRIMARY KEY, valor int NOT NULL)');
+  await assert.rejects(rodar([{ id: 1, valor: 10 }, { id: 2, valor: 'dez' }],
+    { nomeTabela: 'migrador_teste.caixa', modo: 'inserir', aoErro: 'desfazer' }));
+  await cliente.query('ROLLBACK').catch(() => {});
+  assert.equal(await contar('migrador_teste.caixa'), 0);
+});
+
+test('Substituir com erro: os dados antigos continuam lá', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.cliente (id int PRIMARY KEY, nome text NOT NULL);
+    INSERT INTO migrador_teste.cliente VALUES (1, 'antigo 1'), (2, 'antigo 2');`);
+  await assert.rejects(rodar([{ id: 10, nome: 'novo' }, { id: 11, nome: '' }],
+    { nomeTabela: 'migrador_teste.cliente', modo: 'substituir' }));
+  await cliente.query('ROLLBACK').catch(() => {});
+  assert.equal(await contar('migrador_teste.cliente'), 2);
+
+  await rodar([{ id: 10, nome: 'novo' }], { nomeTabela: 'migrador_teste.cliente', modo: 'substituir' });
+  const r = await cliente.query('SELECT id FROM migrador_teste.cliente');
+  assert.deepEqual(r.rows, [{ id: 10 }]);
+});
+
+test('Substituir numa tabela referenciada por chave estrangeira não deixa órfãos', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.categoria (id int PRIMARY KEY, nome text);
+    CREATE TABLE migrador_teste.item (id int PRIMARY KEY, categoria_id int REFERENCES migrador_teste.categoria(id));
+    INSERT INTO migrador_teste.categoria VALUES (1, 'a'); INSERT INTO migrador_teste.item VALUES (1, 1);`);
+  await assert.rejects(rodar([{ id: 2, nome: 'b' }], { nomeTabela: 'migrador_teste.categoria', modo: 'substituir' }));
+  await cliente.query('ROLLBACK').catch(() => {});
+  assert.equal(await contar('migrador_teste.categoria'), 1);
+});
+
+test('cabeçalho malicioso vira só um nome de coluna', opcoes, async () => {
+  await cliente.query('CREATE TABLE migrador_teste.alvo (id int)');
+  await rodar([{ 'x"; DROP TABLE migrador_teste.alvo; --': 1 }], { nomeTabela: 'migrador_teste.injecao', modo: 'criar' });
+  assert.equal(await contar('migrador_teste.alvo'), 0); // a tabela "alvo" continua existindo
+  assert.equal(await contar('migrador_teste.injecao'), 1);
+});
