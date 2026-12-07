@@ -25,7 +25,7 @@ jobs:
       versao: ${{ steps.versao.outputs.versao }}
       publicar: ${{ steps.versao.outputs.publicar }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # histórico e tags completos, para contar os commits
       - name: Calcular a versão
@@ -45,11 +45,11 @@ jobs:
       VERSAO: ${{ needs.decidir.outputs.versao }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -63,13 +63,15 @@ jobs:
           node scripts/versao.js --notas > notas.md
           cat notas.md
 
-      - name: Criar a tag
+      # Primeiro gera o instalador; só se der certo cria a tag e a release, de uma vez,
+      # já com os arquivos e as notas. Se algo falhar antes, não sobra tag pela metade.
+      - name: Gerar o instalador
+        run: npx electron-builder --win --publish never
+
+      - name: Publicar a release (tag, instalador e notas)
         run: |
-          git tag "v$VERSAO"
-          git push origin "v$VERSAO"
-
-      - name: Gerar e publicar o instalador
-        run: npx electron-builder --win --publish always
-
-      - name: Colocar as notas na release
-        run: gh release edit "v$VERSAO" --notes-file notas.md
+          gh release create "v$VERSAO" \
+            dist/*.exe dist/*.exe.blockmap dist/latest.yml \
+            --target "$GITHUB_SHA" \
+            --title "Migrador $VERSAO" \
+            --notes-file notas.md
