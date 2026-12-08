@@ -1,5 +1,5 @@
 # 💾 Migrador de Planilhas para SQL
-Ate aqui o senhor nos ajudou !
+
 [![Testes](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml/badge.svg)](https://github.com/marcos-vdl/migrador/actions/workflows/testes.yml)
 [![Release](https://img.shields.io/github/v/release/marcos-vdl/migrador)](https://github.com/marcos-vdl/migrador/releases/latest)
 [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-green)](LICENSE)
@@ -14,7 +14,7 @@ Aplicativo desktop que transforma planilhas Excel/CSV em scripts SQL prontos par
 
 ## ⬇️ Baixar
 
-Baixe o instalador na [última release](https://github.com/marcos-vdl/migrador/releases/latest). Quem instala não precisa de Node.js.
+**[Baixar o instalador para Windows](https://github.com/marcos-vdl/migrador/releases/latest/download/Migrador-de-Planilhas-SQL-Setup.exe)**: o link sempre baixa a versão mais nova. Quem instala não precisa de Node.js. As notas de cada versão ficam nas [releases](https://github.com/marcos-vdl/migrador/releases).
 
 > **"O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital paga, então o SmartScreen avisa na primeira vez. Clique em **Mais informações → Executar assim mesmo**. O código é aberto e o instalador é gerado pelo GitHub Actions a partir deste repositório.
 >

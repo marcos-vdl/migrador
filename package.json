@@ -55,7 +55,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Migrador-de-Planilhas-SQL-Setup-${version}.${ext}"
+      "artifactName": "Migrador-de-Planilhas-SQL-Setup.${ext}"
     },
     "publish": {
       "provider": "github",
