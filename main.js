@@ -5,7 +5,8 @@ const { iniciarServidor, HOST } = require('./server.js');
 const { configurarAtualizacoes } = require('./atualizacao.js');
 
 const PORTA_DESEJADA = Number(process.env.PORT) || 3000;
-const TEMPO_MINIMO_SPLASH_MS = 2200;
+// Tempo mínimo da tela de abertura (em milissegundos). A barra de progresso enche nesse tempo.
+const TEMPO_MINIMO_SPLASH_MS = 3000;
 
 let janelaPrincipal = null;
 let janelaSplash = null;
@@ -68,7 +69,9 @@ function criarSplash() {
     webPreferences: opcoesSeguras
   });
   protegerJanela(janelaSplash);
-  janelaSplash.loadFile(path.join(__dirname, 'public', 'splash.html'));
+  janelaSplash.loadFile(path.join(__dirname, 'public', 'splash.html'), {
+    query: { versao: app.getVersion(), tempo: String(TEMPO_MINIMO_SPLASH_MS) }
+  });
   janelaSplash.center();
   janelaSplash.setMenuBarVisibility(false);
 }

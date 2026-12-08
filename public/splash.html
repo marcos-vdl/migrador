@@ -51,16 +51,23 @@
     position: relative;
   }
 
-  .splash-loading-bar {
-    height: 100%;
-    width: 50%;
-    background: #000080;
-    animation: mover 10.0s infinite ease-in-out;
+  .splash-versao {
+    font-size: 11px;
+    margin-top: 4px;
+    opacity: 0.85;
+    text-shadow: 1px 1px 0 #000;
   }
 
-  @keyframes mover {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(200%); }
+  /* A barra enche do zero ao fim no tempo da splash (definido em main.js). */
+  .splash-loading-bar {
+    height: 100%;
+    width: 0;
+    background: #000080;
+    animation: encher 3s steps(20, end) forwards;
+  }
+
+  @keyframes encher {
+    to { width: 100%; }
   }
 </style>
 </head>
@@ -69,7 +76,16 @@
     <img src="icon.png" alt="ícone do app">
     <div class="splash-titulo">Migrador de Planilhas para SQL</div>
     <div class="splash-autor">Desenvolvido por Marcos Dutra</div>
-    <div class="splash-loading"><div class="splash-loading-bar"></div></div>
+    <div class="splash-versao" id="versao"></div>
+    <div class="splash-loading"><div class="splash-loading-bar" id="barra"></div></div>
   </div>
+  <script>
+    // Versão e tempo chegam pelo endereço da página (main.js).
+    const parametros = new URLSearchParams(location.search);
+    const versao = parametros.get('versao');
+    const tempo = Number(parametros.get('tempo'));
+    if (versao) document.getElementById('versao').textContent = 'v' + versao;
+    if (tempo > 0) document.getElementById('barra').style.animationDuration = (tempo - 200) + 'ms';
+  </script>
 </body>
 </html>
