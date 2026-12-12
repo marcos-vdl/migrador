@@ -378,6 +378,32 @@
     .modal-botoes { display: flex; justify-content: flex-end; gap: 8px; padding: 0 14px 14px; }
     .modal-botoes button { min-width: 90px; }
     .win98-progress.determinado .win98-progress-bar { animation: none; width: 0; transition: width 0.2s; }
+    /* Tags pequenas (formato dos números) */
+    .tags-pequenas { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tag-pequena { position: relative; display: inline-block; margin: 0; font-weight: normal; }
+    .tag-pequena input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .tag-pequena span {
+      display: inline-block; padding: 5px 12px; font-size: 12px; cursor: pointer; background: #c0c0c0;
+      border-top: 2px solid #fff; border-left: 2px solid #fff; border-right: 2px solid #404040; border-bottom: 2px solid #404040;
+      box-shadow: 1px 1px 0 #000; user-select: none;
+    }
+    .tag-pequena span:hover { background: #d4d0c8; }
+    .tag-pequena input:checked + span {
+      background: #e0e0e0; color: #000080; font-weight: bold;
+      border-top: 2px solid #404040; border-left: 2px solid #404040; border-right: 2px solid #fff; border-bottom: 2px solid #fff;
+      box-shadow: inset 1px 1px 0 #000;
+    }
+    .tag-pequena input:focus-visible + span { outline: 1px dotted #000; outline-offset: -4px; }
+
+    .linha-config { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .config-chk { font-weight: normal; margin: 0; padding: 4px 8px; font-size: 12px; }
+    .config-chk:hover { background: transparent; color: #000; }
+
+    /* Opções extras do mapeamento (buscar ID / gravar em outra tabela) */
+    .mapeamento-extra { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px; margin: 2px 0 4px; }
+    .mapeamento-extra input { font-size: 11px !important; padding: 3px 5px !important; }
+    .mapeamento-sugerido { font-weight: normal; color: #806000; font-size: 10px; }
+
     .link-atualizacao {
       background: none; border: 0; padding: 0; font: inherit; color: #000080; text-decoration: underline; cursor: pointer;
     }
@@ -422,12 +448,18 @@
       </div>
 
       <div class="form-group">
-        <label for="formatoNumero">Como os números estão escritos na planilha</label>
-        <select id="formatoNumero">
-          <option value="br" selected>Brasileiro: 1.234,56</option>
-          <option value="us">Americano: 1,234.56</option>
-        </select>
-        <div class="chave-pk-hint">Vale para números digitados como texto ou vindos de CSV. Células numéricas do Excel são lidas direto.</div>
+        <label>⚙️ Configurações</label>
+        <div class="linha-config">
+          <div class="tags-pequenas" role="radiogroup" aria-label="Como os números estão escritos na planilha" title="Como os números estão escritos na planilha (texto ou CSV). Células numéricas do Excel são lidas direto.">
+            <label class="tag-pequena"><input type="radio" name="formatoNumero" value="br" checked><span>🇧🇷 1.234,56</span></label>
+            <label class="tag-pequena"><input type="radio" name="formatoNumero" value="us"><span>🇺🇸 1,234.56</span></label>
+          </div>
+          <label class="win98-chk-item config-chk">
+            <input type="checkbox" id="desfazerTudo">
+            <span>Se uma linha der erro, desfazer tudo</span>
+          </label>
+        </div>
+        <div class="chave-pk-hint">Números: como estão escritos na planilha (texto ou CSV). <span id="aoErroDica"></span></div>
       </div>
 
       <!-- PAINEL DE SELEÇÃO DE COLUNAS (Carregado dinamicamente) -->
@@ -489,7 +521,8 @@
         <div id="mapeamentoBox" style="display: none; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #808080;">
           <span class="fieldset-title" style="font-size: 12px;">🔗 Mapeamento de Colunas (Planilha → Banco de Destino)</span>
           <p style="font-size: 11px; color: #404040; margin: 4px 0 8px 0;">
-            Escolha pra qual coluna do banco cada coluna da planilha vai. Colunas com o mesmo nome já vêm pré-selecionadas.
+            Escolha pra qual coluna do banco cada coluna da planilha vai. Colunas com o mesmo nome (ou parecido) já vêm pré-selecionadas.
+            Também dá para buscar o ID em outra tabela pelo código (ex: CEST → proCestId) ou gravar o valor em outra tabela (ex: código de barras em codBarras).
           </p>
           <div id="mapeamentoContainer"></div>
         </div>
@@ -532,15 +565,6 @@
           <input type="checkbox" id="criarChavePrimaria" checked>
           <span>Criar a coluna chave como chave primária (PRIMARY KEY)</span>
         </label>
-      </div>
-
-      <div class="form-group">
-        <label for="aoErro">Se uma linha der erro no banco</label>
-        <select id="aoErro">
-          <option value="continuar" selected>Pular a linha e continuar com as outras</option>
-          <option value="desfazer">Desfazer tudo (nada é gravado)</option>
-        </select>
-        <div class="chave-pk-hint" id="aoErroDica"></div>
       </div>
 
       <button type="submit" id="btnGerar" class="btn-submit">⚡ Gerar Script SQL</button>

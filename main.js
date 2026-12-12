@@ -1,5 +1,5 @@
 // Processo principal do Electron: cria as janelas e sobe o backend local.
-const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog, clipboard } = require('electron');
 const path = require('path');
 const { iniciarServidor, HOST } = require('./server.js');
 const { configurarAtualizacoes } = require('./atualizacao.js');
@@ -54,7 +54,9 @@ function protegerJanela(janela) {
     }
   });
   // O app não pede câmera, microfone, localização, notificações...
-  janela.webContents.session.setPermissionRequestHandler((wc, permissao, callback) => callback(false));
+  // Só a escrita na área de transferência é liberada (botões "Copiar").
+  janela.webContents.session.setPermissionRequestHandler((wc, permissao, callback) => callback(permissao === 'clipboard-sanitized-write'));
+  janela.webContents.session.setPermissionCheckHandler((wc, permissao) => permissao === 'clipboard-sanitized-write');
 }
 
 function criarSplash() {
@@ -87,6 +89,13 @@ function registrarControlesDeJanela() {
     else janelaPrincipal.maximize();
   });
   ipcMain.on('janela-fechar', (e) => { if (daJanelaPrincipal(e)) janelaPrincipal.close(); });
+
+  // Copiar pelo processo principal: funciona sempre, sem depender da permissão do navegador.
+  ipcMain.handle('copiar-texto', (e, texto) => {
+    if (!daJanelaPrincipal(e) || typeof texto !== 'string' || texto.length > 50 * 1024 * 1024) return false;
+    clipboard.writeText(texto);
+    return true;
+  });
 }
 
 async function criarJanelaPrincipal(porta, inicioSplash) {

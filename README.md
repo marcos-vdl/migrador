@@ -24,8 +24,11 @@ Aplicativo desktop que transforma planilhas Excel/CSV em scripts SQL prontos par
 
 - 📤 Lê `.xlsx`, `.xls` e `.csv` (inclusive CSV em ANSI do Excel brasileiro), com **escolha da aba**
 - 🎯 Você escolhe as colunas e a **coluna chave**
-- 🔗 **Mapeia colunas** com nomes diferentes no banco (ex: `Id` → `cliId`)
-- 🔎 Gera um **script de consulta** para descobrir os tipos reais da tabela de destino, sem precisar conectar no banco
+- 🔗 **Mapeia colunas** com nomes diferentes no banco (ex: `Id` → `cliId`), já sugerindo nomes parecidos (`Fone` → `cliFone`)
+- 🔎 Gera um **script de consulta** para descobrir os tipos reais da tabela de destino, sem precisar conectar no banco. Com a estrutura colada, **coluna que não existe no banco fica fora do script**, com aviso (no SQL Server ela derrubaria o script inteiro)
+- 🧷 No mapeamento, uma coluna também pode:
+  - **buscar o ID em outra tabela** pelo código (ex: CEST `0100100` → `proCestId`); se não achar, grava vazio e o banco avisa a linha
+  - **ser gravada em outra tabela**, ligada pela chave (ex: código de barras em `codBarras`); vários valores na célula separados por `;` viram vários registros, e rodar de novo não duplica
 - ⚙️ Três modos:
   - **Criar do zero**: cria a tabela (com chave primária e os tipos certos) e insere tudo
   - **Apenas inserir**: UPSERT, atualiza o que existe e insere o que é novo

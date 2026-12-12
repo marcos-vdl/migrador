@@ -2,6 +2,15 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.2.5
+
+- Formato dos números em tags e "desfazer tudo se uma linha der erro" numa caixa de marcar.
+- Corrigido: o botão "Copiar" falhava no app instalado.
+- Coluna que não existe na tabela de destino (pela estrutura colada) fica fora do script, com aviso. Antes, derrubava o script inteiro no SQL Server.
+- Mapeamento pré-seleciona também nomes parecidos (`Fone` → `cliFone`) e permite "não levar esta coluna".
+- Nova opção no mapeamento: buscar o ID em outra tabela pelo código (ex: CEST → `proCestId`), com aviso no banco quando não acha.
+- Nova opção no mapeamento: gravar a coluna em outra tabela ligada pela chave (ex: código de barras em `codBarras`), sem duplicar. Com tabela extra, cada linha entra inteira ou não entra.
+
 ## 1.2.0
 
 ### Atualização automática

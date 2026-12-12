@@ -99,3 +99,47 @@ test('cabeçalho malicioso vira só um nome de coluna', opcoes, async () => {
   assert.equal(await contar('migrador_teste.alvo'), 0); // a tabela "alvo" continua existindo
   assert.equal(await contar('migrador_teste.injecao'), 1);
 });
+
+test('busca de ID + tabela extra: CEST vira ID, código de barras vai para outra tabela, e não duplica', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.cest (id serial PRIMARY KEY, codigo varchar(10) NOT NULL);
+    INSERT INTO migrador_teste.cest (codigo) VALUES ('0100100'), ('0100200');
+    CREATE TABLE migrador_teste.prod (id int PRIMARY KEY, nome text, cest_id int REFERENCES migrador_teste.cest(id));
+    CREATE TABLE migrador_teste.barras (id serial PRIMARY KEY, produto_id int NOT NULL REFERENCES migrador_teste.prod(id), codigo varchar(20) NOT NULL);`);
+  const cfg = {
+    nomeTabela: 'migrador_teste.prod', modo: 'inserir',
+    mapeamento: {
+      cest: { tipo: 'busca', coluna: 'cest_id', tabela: 'migrador_teste.cest', campoCodigo: 'codigo', campoId: 'id', digitos: 7, rotulo: 'CEST' },
+      ean: { tipo: 'extra', tabela: 'migrador_teste.barras', coluna: 'codigo', transformar: 'texto' }
+    },
+    extras: { 'migrador_teste.barras': { vinculo: 'produto_id' } }
+  };
+  const linhas = [
+    { id: 1, nome: 'A', cest: '1.002.00', ean: '7891234567895' },
+    { id: 2, nome: 'B', cest: '9999999', ean: '' },
+    { id: 3, nome: 'C', cest: '', ean: '0789' }
+  ];
+  avisos.length = 0;
+  for (const aoErro of ['continuar', 'desfazer']) {
+    await rodar(linhas, { ...cfg, aoErro });
+    await rodar(linhas, { ...cfg, aoErro }); // rodar de novo não duplica nada
+  }
+  const p = await cliente.query('SELECT id, cest_id FROM migrador_teste.prod ORDER BY id');
+  assert.deepEqual(p.rows, [{ id: 1, cest_id: 2 }, { id: 2, cest_id: null }, { id: 3, cest_id: null }]);
+  const b = await cliente.query('SELECT produto_id, codigo FROM migrador_teste.barras ORDER BY produto_id');
+  assert.deepEqual(b.rows, [{ produto_id: 1, codigo: '7891234567895' }, { produto_id: 3, codigo: '0789' }]);
+  assert.ok(avisos.some(a => a.startsWith('Linha 3 da planilha: CEST "9999999" não existe')), 'deve avisar o CEST que não existe');
+});
+
+test('tabela extra com erro: a linha inteira é desfeita (não sobra produto sem código de barras)', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.prod2 (id int PRIMARY KEY, nome text);
+    CREATE TABLE migrador_teste.barras2 (produto_id int NOT NULL REFERENCES migrador_teste.prod2(id), codigo varchar(5) NOT NULL);`);
+  avisos.length = 0;
+  await rodar([{ id: 1, nome: 'ok', ean: '123' }, { id: 2, nome: 'longo', ean: '123456789' }], {
+    nomeTabela: 'migrador_teste.prod2', modo: 'inserir', aoErro: 'continuar',
+    mapeamento: { ean: { tipo: 'extra', tabela: 'migrador_teste.barras2', coluna: 'codigo', transformar: 'texto' } },
+    extras: { 'migrador_teste.barras2': { vinculo: 'produto_id' } }
+  });
+  const p = await cliente.query('SELECT id FROM migrador_teste.prod2 ORDER BY id');
+  assert.deepEqual(p.rows, [{ id: 1 }]);
+  assert.ok(avisos.some(a => a.startsWith('Linha 3 da planilha:')));
+});

@@ -328,6 +328,189 @@ function inferirTipoColuna(valores, banco, { formato = 'br', chavePrimaria = fal
 }
 
 // ------------------------------------------------------------------
+// TRANSFORMAÇÕES, BUSCAS DE ID E TABELAS EXTRAS
+// ------------------------------------------------------------------
+
+const TRANSFORMACOES = ['texto', 'aparar', 'maiusculo', 'digitos', 'cpfcnpj', 'pfpj'];
+const TRANSFORMACOES_TEXTO = ['texto', 'aparar', 'maiusculo', 'digitos', 'cpfcnpj'];
+
+const vazio = (v) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+const igual = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+function comoTexto(val) {
+  if (typeof val === 'number') return numeroParaTexto(val);
+  if (val instanceof Date) return textoData(val);
+  return String(val);
+}
+
+// CPF/CNPJ que o Excel guardou como número perde o zero da frente (01234567890 -> 1234567890).
+function digitosCpfCnpj(texto) {
+  const d = String(texto).replace(/\D/g, '');
+  if (d.length === 9 || d.length === 10) return d.padStart(11, '0');
+  if (d.length === 12 || d.length === 13) return d.padStart(14, '0');
+  return d;
+}
+
+// Ajustes simples no valor da planilha antes de virar SQL.
+function transformarValor(val, transformar) {
+  if (!transformar || vazio(val)) return val;
+  const texto = comoTexto(val);
+  switch (transformar) {
+    case 'texto':
+    case 'aparar': return texto.trim();
+    case 'maiusculo': return texto.trim().toUpperCase();
+    case 'digitos': return texto.replace(/\D/g, '') || null;
+    case 'cpfcnpj': return digitosCpfCnpj(texto) || null;
+    case 'pfpj': { // 1 = pessoa jurídica (CNPJ), 0 = pessoa física (CPF)
+      const d = digitosCpfCnpj(texto);
+      return d ? (d.length > 11 ? 1 : 0) : null;
+    }
+    default: return val;
+  }
+}
+
+// Inteiro com 8 dígitos ou mais (EAN, CPF, CNPJ...): na outra tabela vai como texto. Comparar uma
+// coluna de texto com um número faz o SQL Server converter a coluna toda, e falha se houver letras.
+function pareceCodigoLongo(val) {
+  if (typeof val === 'number') return Number.isInteger(val) && Math.abs(val) >= 1e7;
+  return typeof val === 'string' && /^\d{8,}$/.test(val.trim());
+}
+
+// Código que será procurado na outra tabela (ex: CEST "1.001.00" -> "0100100").
+function codigoBusca(val, busca) {
+  if (vazio(val)) return null;
+  let codigo = transformarValor(val, busca.transformar || 'aparar');
+  if (vazio(codigo)) return null;
+  codigo = String(codigo);
+  if (busca.digitos) {
+    codigo = codigo.replace(/\D/g, '');
+    if (!codigo) return null;
+    if (codigo.length < busca.digitos) codigo = codigo.padStart(busca.digitos, '0');
+  }
+  return codigo;
+}
+
+function sqlOndeBusca(busca, codigo, banco) {
+  return `${citarIdentificador(busca.campoCodigo, banco)} = ${literalTexto(codigo, banco)}`;
+}
+
+// Subconsulta que devolve o ID do registro com aquele código (ou NULL, se não achar).
+function sqlBusca(busca, codigo, banco) {
+  const tabela = citarTabela(busca.tabela, banco);
+  const id = citarIdentificador(busca.campoId, banco);
+  const ordem = (busca.ordem || []).map(([c, d]) => `${citarIdentificador(c, banco)} ${d === 'desc' ? 'DESC' : 'ASC'}`).join(', ');
+  const ordenar = ordem ? ` ORDER BY ${ordem}` : '';
+  const onde = sqlOndeBusca(busca, codigo, banco);
+  if (banco === 'sqlserver') return `(SELECT TOP 1 ${id} FROM ${tabela} WHERE ${onde}${ordenar})`;
+  return `(SELECT ${id} FROM ${tabela} WHERE ${onde}${ordenar} LIMIT 1)`;
+}
+
+// Mensagem no banco quando o código não existe na outra tabela. No PostgreSQL vai dentro de um bloco DO.
+function sqlAvisoBusca(busca, codigo, numLinha, banco) {
+  const existe = `SELECT 1 FROM ${citarTabela(busca.tabela, banco)} WHERE ${sqlOndeBusca(busca, codigo, banco)}`;
+  const texto = `Linha ${numLinha} da planilha: ${busca.rotulo || busca.campoCodigo} "${codigo}" não existe em ${busca.tabela} (campo gravado vazio).`;
+  if (banco === 'sqlserver') return `IF NOT EXISTS (${existe}) PRINT ${literalTexto(texto, banco)};`;
+  if (banco === 'postgres') return `IF NOT EXISTS (${existe}) THEN RAISE NOTICE '%', ${literalTexto(texto, banco)}; END IF;`;
+  return `SELECT ${literalTexto(texto, banco)} AS aviso FROM DUAL WHERE NOT EXISTS (${existe});`;
+}
+
+// Grava numa tabela extra: atualiza se já existe (pelas chaves) ou insere se não existe.
+function sqlGravarExtra(tabelaExtra, todas, chaves, atualizar, banco) {
+  const t = citarTabela(tabelaExtra, banco);
+  const c = (x) => citarIdentificador(x.coluna, banco);
+  const colunas = todas.map(c).join(', ');
+  const valores = todas.map(x => x.sql).join(', ');
+  const onde = chaves.map(x => `${c(x)} = ${x.sql}`).join(' AND ');
+  const sets = atualizar.map(x => `${c(x)} = ${x.sql}`).join(', ');
+  const inserir = `INSERT INTO ${t} (${colunas}) VALUES (${valores});`;
+  const update = `UPDATE ${t} SET ${sets} WHERE ${onde};`;
+  const existe = `SELECT 1 FROM ${t} WHERE ${onde}`;
+
+  if (banco === 'sqlserver') {
+    return sets
+      ? `IF EXISTS (${existe})\n  ${update}\nELSE\n  ${inserir}`
+      : `IF NOT EXISTS (${existe})\n  ${inserir}`;
+  }
+  if (banco === 'postgres') {
+    return sets
+      ? `IF EXISTS (${existe}) THEN\n  ${update}\nELSE\n  ${inserir}\nEND IF;`
+      : `IF NOT EXISTS (${existe}) THEN\n  ${inserir}\nEND IF;`;
+  }
+  const inserirSeNaoExiste = `INSERT INTO ${t} (${colunas}) SELECT ${valores} FROM DUAL WHERE NOT EXISTS (${existe});`;
+  return sets ? `${update}\n${inserirSeNaoExiste}` : inserirSeNaoExiste;
+}
+
+// Confere e limpa um "alvo" vindo da tela (onde gravar uma coluna da planilha).
+function validarNome(valor, oQue) {
+  const s = String(valor || '').trim();
+  if (!s) throw new ErroUsuario(`Informe ${oQue}.`);
+  if (s.length > 128) throw new ErroUsuario(`Nome muito longo: ${s.slice(0, 40)}...`);
+  return s;
+}
+
+function validarBusca(b, contexto) {
+  if (!b || typeof b !== 'object') throw new ErroUsuario(`Busca de ID incompleta em ${contexto}.`);
+  const busca = {
+    tabela: validarNome(b.tabela, `a tabela onde buscar o ID (${contexto})`),
+    campoCodigo: validarNome(b.campoCodigo, `a coluna do código na tabela ${b.tabela} (${contexto})`),
+    campoId: validarNome(b.campoId, `a coluna do ID na tabela ${b.tabela} (${contexto})`),
+    rotulo: b.rotulo ? String(b.rotulo).slice(0, 60) : contexto
+  };
+  if (b.digitos !== undefined && b.digitos !== null && b.digitos !== '') {
+    const n = Number(b.digitos);
+    if (!Number.isInteger(n) || n < 1 || n > 30) throw new ErroUsuario(`Quantidade de dígitos inválida em ${contexto}.`);
+    busca.digitos = n;
+  }
+  if (b.transformar && TRANSFORMACOES.includes(b.transformar)) busca.transformar = b.transformar;
+  if (Array.isArray(b.ordem)) {
+    busca.ordem = b.ordem.slice(0, 5).map(([coluna, direcao]) => [validarNome(coluna, 'a coluna de ordenação'), direcao === 'desc' ? 'desc' : 'asc']);
+  }
+  return busca;
+}
+
+function validarAlvo(a, origem) {
+  if (!a || typeof a !== 'object') throw new ErroUsuario(`Mapeamento inválido na coluna "${origem}".`);
+  const transformar = a.transformar && TRANSFORMACOES.includes(a.transformar) ? a.transformar : undefined;
+  const base = { tipo: a.tipo, transformar, campo: a.campo ? String(a.campo).slice(0, 80) : undefined };
+  if (a.tipo === 'coluna') return { ...base, coluna: validarNome(a.coluna, `a coluna de destino de "${origem}"`) };
+  if (a.tipo === 'busca') {
+    return { ...base, coluna: validarNome(a.coluna, `a coluna de destino de "${origem}"`), ...validarBusca(a, a.rotulo || origem) };
+  }
+  if (a.tipo === 'extra') {
+    const alvo = {
+      ...base,
+      tabela: validarNome(a.tabela, `a outra tabela onde gravar "${origem}"`),
+      coluna: validarNome(a.coluna, `a coluna da outra tabela onde gravar "${origem}"`)
+    };
+    if (a.busca) alvo.busca = validarBusca(a.busca, a.busca.rotulo || origem);
+    return alvo;
+  }
+  throw new ErroUsuario(`Tipo de mapeamento desconhecido na coluna "${origem}": ${a.tipo}`);
+}
+
+// Para onde vai cada coluna da planilha. Aceita:
+//   nada / ''          -> coluna de mesmo nome na tabela principal
+//   'nomeColuna'       -> coluna da tabela principal
+//   false / {tipo:'ignorar'} -> não migra
+//   { tipo: 'coluna' | 'busca' | 'extra', ... } ou uma lista deles
+function resolverAlvos(origem, valor) {
+  if (valor === undefined || valor === null || valor === '') return [{ tipo: 'coluna', coluna: origem }];
+  if (valor === false) return [];
+  if (typeof valor === 'string') {
+    const s = valor.trim();
+    return [{ tipo: 'coluna', coluna: validarNome(s, `a coluna de destino de "${origem}"`) }];
+  }
+  const lista = Array.isArray(valor) ? valor : [valor];
+  return lista.filter(a => a && a.tipo !== 'ignorar').map(a => validarAlvo(a, origem));
+}
+
+function mapaMinusculo(obj) {
+  const mapa = {};
+  for (const [k, v] of Object.entries(obj || {})) mapa[k.toLowerCase()] = { nome: k, tipo: v };
+  return mapa;
+}
+
+// ------------------------------------------------------------------
 // SCRIPT
 // ------------------------------------------------------------------
 
@@ -353,8 +536,9 @@ function escolherTagDolar(linhas) {
  * @param {object}   cfg
  *   nomeTabela, banco ('sqlserver'|'mysql'|'postgres'), modo ('criar'|'inserir'|'substituir'),
  *   colunas (nomes da planilha a incluir), colunaChave, tiposReais ({ colunaDestino: tipo }),
- *   mapeamento ({ colunaPlanilha: colunaDestino }), formatoNumero ('br'|'us'),
- *   aoErro ('continuar'|'desfazer'), criarChavePrimaria (bool)
+ *   mapeamento ({ colunaPlanilha: destino }, veja resolverAlvos), formatoNumero ('br'|'us'),
+ *   aoErro ('continuar'|'desfazer'), criarChavePrimaria (bool),
+ *   extras ({ tabela: { vinculo } }): tabelas extras e a coluna que guarda a chave do registro principal
  */
 function gerarSqlScript(linhas, cfg = {}) {
   if (!Array.isArray(linhas) || linhas.length === 0) {
@@ -369,63 +553,107 @@ function gerarSqlScript(linhas, cfg = {}) {
   // usuário perde dados. Por isso esse modo é sempre "tudo ou nada".
   const aoErro = modo === 'substituir' ? 'desfazer' : (cfg.aoErro === 'desfazer' ? 'desfazer' : 'continuar');
   const criarChavePrimaria = cfg.criarChavePrimaria !== false;
-  const mapeamento = cfg.mapeamento || {};
-  const destino = (col) => (mapeamento[col] && String(mapeamento[col]).trim()) || col;
-
-  const tabela = citarTabela(cfg.nomeTabela || 'minha_tabela', banco);
+  const nomeTabela = cfg.nomeTabela || 'minha_tabela';
+  const tabela = citarTabela(nomeTabela, banco);
   const tabelaTexto = literalTexto(tabela, banco); // para OBJECT_ID(N'[dbo].[x]')
+  const citar = (nome) => citarIdentificador(nome, banco);
 
-  // Colunas: as da primeira linha, filtradas pela seleção do usuário (na ordem da planilha).
-  let colunas = Object.keys(linhas[0]);
+  // Colunas da planilha: as da primeira linha, filtradas pela seleção do usuário (na ordem da planilha).
+  let colunasPlanilha = Object.keys(linhas[0]);
   if (Array.isArray(cfg.colunas) && cfg.colunas.length > 0) {
-    colunas = colunas.filter(c => cfg.colunas.includes(c));
+    colunasPlanilha = colunasPlanilha.filter(c => cfg.colunas.includes(c));
   }
-  if (colunas.length === 0) throw new ErroUsuario('Nenhuma coluna foi selecionada para gerar o script.');
+  if (colunasPlanilha.length === 0) throw new ErroUsuario('Nenhuma coluna foi selecionada para gerar o script.');
 
-  const nomesDestino = colunas.map(destino);
-  const repetida = nomesDestino.find((n, i) => nomesDestino.findIndex(x => x.toLowerCase() === n.toLowerCase()) !== i);
-  if (repetida) throw new ErroUsuario(`Duas colunas da planilha foram mapeadas para a mesma coluna do banco: ${repetida}`);
+  // Para onde vai cada coluna.
+  const mapeamento = cfg.mapeamento || {};
+  let principais = []; // { origem, destino, alvo } gravados na tabela principal
+  const extras = [];   // { origem, alvo } gravados em outras tabelas
+  for (const origem of colunasPlanilha) {
+    for (const alvo of resolverAlvos(origem, mapeamento[origem])) {
+      if (alvo.tipo === 'extra') extras.push({ origem, alvo });
+      else principais.push({ origem, destino: alvo.coluna, alvo });
+    }
+  }
 
-  const colunaPk = cfg.colunaChave && colunas.includes(cfg.colunaChave) ? cfg.colunaChave : colunas[0];
-  const pkDestino = destino(colunaPk);
-  const citar = (col) => citarIdentificador(destino(col), banco);
-  const pkCitada = citar(colunaPk);
+  const avisosGerais = [];
+
+  // Estrutura conhecida da tabela (colada pelo usuário): colunas que não existem
+  // ficam fora. No SQL Server, uma coluna inexistente derruba o script INTEIRO (erro de compilação,
+  // que nem o TRY/CATCH segura).
+  const estrutura = mapaMinusculo(cfg.tiposReais);
+  const estruturaConhecida = Object.keys(estrutura).length > 0;
+  if (estruturaConhecida && modo !== 'criar') {
+    const fora = principais.filter(f => !estrutura[f.destino.toLowerCase()]);
+    if (fora.length) {
+      const lista = [...new Set(fora.map(f => (f.origem === f.destino ? f.destino : `${f.origem} -> ${f.destino}`)))];
+      avisosGerais.push(`Ficaram fora do script porque não existem na tabela ${nomeTabela}: ${lista.join(', ')}.`);
+      principais = principais.filter(f => estrutura[f.destino.toLowerCase()]);
+    }
+    for (const f of principais) f.destino = estrutura[f.destino.toLowerCase()].nome; // grafia exata do banco
+  }
+
+  if (principais.length === 0) {
+    throw new ErroUsuario(estruturaConhecida
+      ? `Nenhuma das colunas escolhidas existe na tabela ${nomeTabela}. Confira o mapeamento.`
+      : 'Nenhuma coluna foi selecionada para gerar o script.');
+  }
+
+  const repetida = principais.find((f, i) => principais.findIndex(x => igual(x.destino, f.destino)) !== i);
+  if (repetida) throw new ErroUsuario(`Duas colunas da planilha foram mapeadas para a mesma coluna do banco: ${repetida.destino}`);
+  const extraRepetida = extras.find((f, i) => extras.findIndex(x => igual(x.alvo.tabela, f.alvo.tabela) && igual(x.alvo.coluna, f.alvo.coluna)) !== i);
+  if (extraRepetida) throw new ErroUsuario(`Duas colunas da planilha foram mapeadas para ${extraRepetida.alvo.tabela}.${extraRepetida.alvo.coluna}.`);
+
+  // Coluna chave: identifica o registro (UPSERT) e liga as tabelas extras.
+  const campoPk = principais.find(f => f.origem === cfg.colunaChave && f.alvo.tipo === 'coluna')
+    || principais.find(f => f.alvo.tipo === 'coluna');
+  if (!campoPk) throw new ErroUsuario('A coluna chave precisa ir para uma coluna da tabela (não para uma busca de ID).');
+  const pkCitada = citar(campoPk.destino);
+
+  // Tabelas extras: cada uma diz qual coluna dela guarda a chave do registro principal.
+  // multiplos: com uma coluna só, "789...;789..." vira um registro para cada valor.
+  const configExtras = {};
+  for (const [t, c] of Object.entries(cfg.extras || {})) {
+    configExtras[t] = { vinculo: validarNome(c && c.vinculo, `a coluna da tabela ${t} que guarda a chave (vínculo)`), multiplos: true };
+  }
+  const tabelasExtras = [];
+  for (const e of extras) if (!tabelasExtras.some(t => igual(t, e.alvo.tabela))) tabelasExtras.push(e.alvo.tabela);
+  for (const t of tabelasExtras) {
+    if (!configExtras[t]) throw new ErroUsuario(`Informe a coluna de vínculo da tabela ${t} (a que guarda a chave do registro principal).`);
+  }
 
   // Tipos usados para formatar os valores: no modo "criar", os que o próprio
-  // script vai criar; nos outros, os tipos reais colados pelo usuário (se houver).
+  // script vai criar; nos outros, os tipos reais colados pelo usuário.
   const tipos = {};
-  const avisosGerais = [];
   let pkNaCriacao = false;
-
   if (modo === 'criar') {
-    const valoresPk = linhas.map(l => l[colunaPk]);
-    const vazios = valoresPk.filter(v => v === null || v === undefined || String(v).trim() === '').length;
+    const valoresPk = linhas.map(l => l[campoPk.origem]);
+    const vazios = valoresPk.filter(vazio).length;
     const distintos = new Set(valoresPk.map(v => (v instanceof Date ? v.toISOString() : String(v).trim().toLowerCase())));
     if (criarChavePrimaria) {
-      if (vazios > 0) avisosGerais.push(`A coluna chave "${colunaPk}" tem ${vazios} valor(es) vazio(s), então a tabela foi criada sem chave primária.`);
-      else if (distintos.size !== valoresPk.length) avisosGerais.push(`A coluna chave "${colunaPk}" tem valores repetidos, então a tabela foi criada sem chave primária.`);
+      if (vazios > 0) avisosGerais.push(`A coluna chave "${campoPk.origem}" tem ${vazios} valor(es) vazio(s), então a tabela foi criada sem chave primária.`);
+      else if (distintos.size !== valoresPk.length) avisosGerais.push(`A coluna chave "${campoPk.origem}" tem valores repetidos, então a tabela foi criada sem chave primária.`);
       else pkNaCriacao = true;
     }
-    for (const col of colunas) {
-      tipos[col] = inferirTipoColuna(linhas.map(l => l[col]), banco, { formato, chavePrimaria: pkNaCriacao && col === colunaPk });
+    for (const f of principais) {
+      tipos[f.destino] = f.alvo.tipo === 'busca'
+        ? (banco === 'postgres' ? 'INTEGER' : 'INT')
+        : inferirTipoColuna(linhas.map(l => transformarValor(l[f.origem], f.alvo.transformar)), banco, { formato, chavePrimaria: pkNaCriacao && f === campoPk });
     }
   } else {
-    const reais = cfg.tiposReais || {};
-    const reaisMinusculo = {};
-    for (const [k, v] of Object.entries(reais)) reaisMinusculo[k.toLowerCase()] = v;
-    for (const col of colunas) tipos[col] = reaisMinusculo[destino(col).toLowerCase()] || null;
+    for (const f of principais) tipos[f.destino] = estrutura[f.destino.toLowerCase()] ? estrutura[f.destino.toLowerCase()].tipo : null;
   }
 
   // Avisos por linha (valor que não pôde ser convertido).
   const avisos = [];
   let totalAvisos = 0;
-  const valor = (linha, col, numLinha) => {
-    const r = formatarValor(linha[col], banco, tipos[col], formato);
+  const formatar = (bruto, alvo, tipo, origem, numLinha) => {
+    const val = transformarValor(bruto, alvo.transformar);
+    const tipoUsado = tipo || (TRANSFORMACOES_TEXTO.includes(alvo.transformar) ? 'varchar' : null);
+    const r = formatarValor(val, banco, tipoUsado, formato);
     if (r.problema) {
       totalAvisos++;
-      if (avisos.length < MAX_AVISOS) {
-        avisos.push({ linha: numLinha, coluna: col, valor: String(linha[col]), motivo: r.problema });
-      }
+      if (avisos.length < MAX_AVISOS) avisos.push({ linha: numLinha, coluna: origem, valor: String(bruto), motivo: r.problema });
     }
     return r.sql;
   };
@@ -436,9 +664,23 @@ function gerarSqlScript(linhas, cfg = {}) {
   L.push(`-- Tabela: ${tabela}`);
   L.push(`-- Banco: ${{ sqlserver: 'SQL Server', mysql: 'MySQL / MariaDB', postgres: 'PostgreSQL' }[banco]}`);
   L.push(`-- Modo: ${{ criar: 'Criar do zero', inserir: 'Apenas inserir (UPSERT)', substituir: 'Substituir dados' }[modo]}`);
-  L.push(`-- Coluna chave: ${colunaPk}${pkDestino !== colunaPk ? ` -> ${pkDestino}` : ''}`);
-  const renomeadas = colunas.filter(c => destino(c) !== c);
-  if (renomeadas.length) L.push(`-- Mapeamento (planilha -> banco): ${renomeadas.map(c => `${c} -> ${destino(c)}`).join(', ')}`);
+  L.push(`-- Coluna chave: ${campoPk.origem}${campoPk.destino !== campoPk.origem ? ` -> ${campoPk.destino}` : ''}`);
+  const renomeadas = principais.filter(f => f.alvo.tipo === 'coluna' && f.destino !== f.origem);
+  if (renomeadas.length) L.push(`-- Mapeamento (planilha -> banco): ${renomeadas.map(f => `${f.origem} -> ${f.destino}`).join(', ')}`);
+  const buscas = principais.filter(f => f.alvo.tipo === 'busca');
+  if (buscas.length) {
+    L.push(`-- Busca de ID: ${buscas.map(f => `${f.origem} -> ${f.destino} (${f.alvo.tabela}.${f.alvo.campoCodigo})`).join(', ')}`);
+  }
+  if (tabelasExtras.length) {
+    const desc = tabelasExtras.map(t => {
+      const cols = extras.filter(e => igual(e.alvo.tabela, t)).map(e => e.alvo.coluna);
+      return cols.length ? `${t} (${cols.join(', ')})` : t;
+    });
+    L.push(`-- Grava também em: ${desc.join(', ')}`);
+  }
+  if (buscas.length || extras.some(e => e.alvo.busca)) {
+    L.push('-- Código não encontrado na busca: o campo fica vazio e o aviso sai nas mensagens do banco.');
+  }
   L.push(`-- Registros: ${linhas.length}`);
   L.push('--');
 
@@ -487,9 +729,9 @@ function gerarSqlScript(linhas, cfg = {}) {
   if (modo === 'criar') {
     if (banco === 'sqlserver') ddl.push(`IF OBJECT_ID(${tabelaTexto}, N'U') IS NOT NULL DROP TABLE ${tabela};`);
     else ddl.push(`DROP TABLE IF EXISTS ${tabela};`);
-    const defs = colunas.map(col => {
-      const pk = pkNaCriacao && col === colunaPk;
-      return `  ${citar(col)} ${tipos[col]}${pk ? ' NOT NULL PRIMARY KEY' : ''}`;
+    const defs = principais.map(f => {
+      const pk = pkNaCriacao && f === campoPk;
+      return `  ${citar(f.destino)} ${tipos[f.destino]}${pk ? ' NOT NULL PRIMARY KEY' : ''}`;
     });
     ddl.push(`CREATE TABLE ${tabela} (\n${defs.join(',\n')}\n);`);
   }
@@ -506,6 +748,11 @@ function gerarSqlScript(linhas, cfg = {}) {
   }
 
   if (modo === 'substituir') {
+    // As tabelas extras ligadas a esta são limpas antes, senão a chave estrangeira barra o DELETE.
+    for (const t of [...tabelasExtras].reverse()) {
+      const c = configExtras[t];
+      A.push(`DELETE FROM ${citarTabela(t, banco)} WHERE ${citar(c.vinculo)} IN (SELECT ${pkCitada} FROM ${tabela});`);
+    }
     A.push(`DELETE FROM ${tabela};`);
     if (banco === 'sqlserver') {
       A.push(`IF OBJECTPROPERTY(OBJECT_ID(${tabelaTexto}), 'TableHasIdentity') = 1`);
@@ -515,7 +762,8 @@ function gerarSqlScript(linhas, cfg = {}) {
 
   // IDENTITY_INSERT só quando a coluna IDENTITY da tabela está entre as colunas inseridas.
   // Ligar sem precisar faz o INSERT falhar quando a coluna IDENTITY não vem na planilha.
-  const condicaoIdentity = `EXISTS (SELECT 1 FROM sys.identity_columns WHERE object_id = OBJECT_ID(${tabelaTexto}) AND name IN (${colunas.map(c => literalTexto(destino(c), banco)).join(', ')}))`;
+  const colunasInseridas = principais.map(f => f.destino);
+  const condicaoIdentity = `EXISTS (SELECT 1 FROM sys.identity_columns WHERE object_id = OBJECT_ID(${tabelaTexto}) AND name IN (${colunasInseridas.map(c => literalTexto(c, banco)).join(', ')}))`;
   const usarIdentity = banco === 'sqlserver' && modo !== 'criar';
   if (usarIdentity) {
     A.push(`IF ${condicaoIdentity}`);
@@ -531,18 +779,35 @@ function gerarSqlScript(linhas, cfg = {}) {
   if (aoErro === 'desfazer') F.push(banco === 'sqlserver' ? 'COMMIT TRANSACTION;' : 'COMMIT;');
 
   // ---------------- UM COMANDO POR LINHA ----------------
-  const listaColunas = colunas.map(citar).join(', ');
+  const listaColunas = colunasInseridas.map(citar).join(', ');
   const tagDolar = banco === 'postgres' ? escolherTagDolar(linhas) : null;
+  const recuar = (texto) => texto.split('\n').map(l => '  ' + l).join('\n');
 
   const comandos = linhas.map((linha, i) => {
     const numLinha = i + 2; // linha 1 da planilha é o cabeçalho
-    const valores = colunas.map(c => valor(linha, c, numLinha));
-    const valorPk = valores[colunas.indexOf(colunaPk)];
-    const demais = colunas.filter(c => c !== colunaPk);
+    const partes = [];          // comandos desta linha, na ordem
+    const avisosBusca = new Map(); // um aviso por tabela+código
+    let precisaBloco = false;   // PostgreSQL: comandos que só existem dentro de um bloco DO
+
+    const valorBusca = (busca, bruto) => {
+      const codigo = codigoBusca(bruto, busca);
+      if (codigo === null) return 'NULL';
+      const chave = `${busca.tabela.toLowerCase()}|${busca.campoCodigo.toLowerCase()}|${codigo}`;
+      if (!avisosBusca.has(chave)) avisosBusca.set(chave, sqlAvisoBusca(busca, codigo, numLinha, banco));
+      return sqlBusca(busca, codigo, banco);
+    };
+
+    // Tabela principal.
+    const valores = principais.map(f => (f.alvo.tipo === 'busca'
+      ? valorBusca(f.alvo, linha[f.origem])
+      : formatar(linha[f.origem], f.alvo, tipos[f.destino], f.origem, numLinha)));
+    const valorDe = (f) => valores[principais.indexOf(f)];
+    const valorPk = valorDe(campoPk);
+    const demais = principais.filter(f => f !== campoPk);
     let cmd;
 
     if (modo === 'inserir' && banco === 'sqlserver') {
-      const sets = demais.map(c => `${citar(c)} = ${valores[colunas.indexOf(c)]}`).join(', ');
+      const sets = demais.map(f => `${citar(f.destino)} = ${valorDe(f)}`).join(', ');
       if (sets) {
         cmd = `IF EXISTS (SELECT 1 FROM ${tabela} WHERE ${pkCitada} = ${valorPk})\n`;
         cmd += `  UPDATE ${tabela} SET ${sets} WHERE ${pkCitada} = ${valorPk};\n`;
@@ -553,71 +818,122 @@ function gerarSqlScript(linhas, cfg = {}) {
         cmd += `  INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')});`;
       }
     } else if (modo === 'inserir' && banco === 'postgres') {
-      const sets = demais.map(c => `${citar(c)} = EXCLUDED.${citar(c)}`).join(', ');
+      const sets = demais.map(f => `${citar(f.destino)} = EXCLUDED.${citar(f.destino)}`).join(', ');
       cmd = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')})\n`;
       cmd += sets ? `  ON CONFLICT (${pkCitada}) DO UPDATE SET ${sets};` : `  ON CONFLICT (${pkCitada}) DO NOTHING;`;
     } else if (modo === 'inserir') {
       // VALUES() ainda é a forma que funciona no MariaDB e em qualquer MySQL.
-      const sets = demais.map(c => `${citar(c)} = VALUES(${citar(c)})`).join(', ');
+      const sets = demais.map(f => `${citar(f.destino)} = VALUES(${citar(f.destino)})`).join(', ');
       cmd = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')})\n`;
       cmd += `  ON DUPLICATE KEY UPDATE ${sets || `${pkCitada} = ${pkCitada}`};`;
     } else {
       cmd = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')});`;
     }
+    partes.push(cmd);
 
+    // Tabelas extras (ex: codBarras, produto_empresa), ligadas pela chave.
+    for (const t of tabelasExtras) {
+      const c = configExtras[t];
+      const vinculo = valorPk;
+      if (vinculo === 'NULL') continue;
+      const campos = extras.filter(e => igual(e.alvo.tabela, t));
+      const valorCampo = (e, bruto) => (e.alvo.busca
+        ? valorBusca(e.alvo.busca, bruto)
+        : formatar(bruto, e.alvo, pareceCodigoLongo(bruto) ? 'varchar' : null, e.origem, numLinha));
+
+      // Vários valores numa célula (ex: dois códigos de barras "789...;789...") viram várias linhas.
+      const variosValores = c.multiplos && campos.length === 1 && !campos[0].alvo.busca;
+      let conjuntos;
+      if (variosValores) {
+        const bruto = linha[campos[0].origem];
+        const partesValor = vazio(bruto) ? [] : comoTexto(bruto).split(/[;|\n]+/).map(s => s.trim()).filter(Boolean);
+        conjuntos = [...new Set(partesValor)].map(p => [{ coluna: campos[0].alvo.coluna, sql: valorCampo(campos[0], p) }]);
+      } else {
+        conjuntos = [campos.map(e => ({ coluna: e.alvo.coluna, sql: valorCampo(e, linha[e.origem]) }))];
+      }
+
+      for (const conjunto of conjuntos) {
+        const preenchidos = conjunto.filter(x => x.sql !== 'NULL');
+        if (!preenchidos.length) continue;
+        const todas = [{ coluna: c.vinculo, sql: vinculo }, ...preenchidos];
+        // Um valor só (ex: código de barras): insere se ainda não existir.
+        // Vários valores: um registro por chave, atualizado se já existir.
+        const nomesChave = variosValores || conjunto.length === 1 ? todas.map(x => x.coluna) : [c.vinculo];
+        const chaves = todas.filter(x => nomesChave.some(n => igual(n, x.coluna)));
+        const atualizar = preenchidos.filter(x => !nomesChave.some(n => igual(n, x.coluna)));
+        partes.push(sqlGravarExtra(t, todas, chaves, atualizar, banco));
+        if (banco === 'postgres') precisaBloco = true;
+      }
+    }
+
+    if (avisosBusca.size) {
+      partes.unshift(...avisosBusca.values());
+      if (banco === 'postgres') precisaBloco = true;
+    }
+
+    const corpo = partes.join('\n');
+    const temExtras = partes.length > 1 + avisosBusca.size;
     if (aoErro === 'continuar' && banco === 'sqlserver') {
-      const recuado = cmd.split('\n').map(l => '  ' + l).join('\n');
-      return `BEGIN TRY\n${recuado}\nEND TRY\nBEGIN CATCH\n  PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();\nEND CATCH;`;
+      // Com tabelas extras, a linha inteira vira uma transação: ou entra tudo, ou nada.
+      if (temExtras) {
+        return `BEGIN TRY\n  BEGIN TRANSACTION;\n${recuar(corpo)}\n  COMMIT TRANSACTION;\nEND TRY\nBEGIN CATCH\n  IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\n  PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();\nEND CATCH;`;
+      }
+      return `BEGIN TRY\n${recuar(corpo)}\nEND TRY\nBEGIN CATCH\n  PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();\nEND CATCH;`;
     }
     if (aoErro === 'continuar' && banco === 'postgres') {
-      const recuado = cmd.split('\n').map(l => '  ' + l).join('\n');
-      return `DO ${tagDolar} BEGIN\n${recuado}\nEXCEPTION WHEN OTHERS THEN\n  RAISE NOTICE 'Linha ${numLinha} da planilha: %', SQLERRM;\nEND ${tagDolar};`;
+      return `DO ${tagDolar} BEGIN\n${recuar(corpo)}\nEXCEPTION WHEN OTHERS THEN\n  RAISE NOTICE 'Linha ${numLinha} da planilha: %', SQLERRM;\nEND ${tagDolar};`;
     }
-    return cmd;
+    if (precisaBloco) return `DO ${tagDolar} BEGIN\n${recuar(corpo)}\nEND ${tagDolar};`;
+    return corpo;
   });
 
   // Avisos gerais e contagem de valores com problema entram no cabeçalho.
-  const extras = avisosGerais.map(a => `-- AVISO: ${a}`);
+  const extrasCabecalho = avisosGerais.map(a => `-- AVISO: ${a}`);
   if (totalAvisos > 0) {
-    extras.push(`-- AVISO: ${totalAvisos} valor(es) não puderam ser convertidos e foram gravados como NULL.`);
-    extras.push('--        A lista aparece na tela do Migrador.');
+    extrasCabecalho.push(`-- AVISO: ${totalAvisos} valor(es) não puderam ser convertidos e foram gravados como NULL.`);
+    extrasCabecalho.push('--        A lista aparece na tela do Migrador.');
   }
-  L.splice(cabecalhoFim, 0, ...extras);
+  L.splice(cabecalhoFim, 0, ...extrasCabecalho);
 
   // ---------------- BLOCOS ----------------
   const totalBlocos = Math.max(1, Math.ceil(comandos.length / TAMANHO_BLOCO));
   const blocos = [];
+  const corpos = [];
   for (let b = 0; b < totalBlocos; b++) {
     const inicio = b * TAMANHO_BLOCO;
     const fim = Math.min(inicio + TAMANHO_BLOCO, comandos.length);
+    let antes = '';
     let sql = '';
     if (b === 0) {
-      sql += L.join('\n') + '\n';
-      if (A.length) sql += A.join('\n') + '\n\n';
-      sql += totalBlocos > 1
+      antes += L.join('\n') + '\n';
+      if (A.length) antes += A.join('\n') + '\n';
+      sql += (A.length ? '\n' : '') + (totalBlocos > 1
         ? `-- Registros: bloco 1 de ${totalBlocos} (linhas ${inicio + 2} a ${fim + 1} da planilha)\n`
-        : `-- Registros (${comandos.length})\n`;
+        : `-- Registros (${comandos.length})\n`);
     } else {
-      sql += `-- Continuação: bloco ${b + 1} de ${totalBlocos} (linhas ${inicio + 2} a ${fim + 1} da planilha)\n`;
+      antes += `-- Continuação: bloco ${b + 1} de ${totalBlocos} (linhas ${inicio + 2} a ${fim + 1} da planilha)\n`;
     }
     sql += comandos.slice(inicio, fim).join('\n\n');
     if (b === totalBlocos - 1 && F.length) sql += '\n\n' + F.join('\n');
     sql += '\n';
+    corpos.push({ antes, sql });
 
     blocos.push({
       titulo: totalBlocos > 1
         ? `Bloco ${b + 1} de ${totalBlocos} (linhas ${inicio + 2} a ${fim + 1} da planilha)`
         : `Script completo (${comandos.length} linhas)`,
-      sql
+      sql: antes + sql
     });
   }
 
+  const sqlCompleto = corpos.map(c => c.antes + c.sql).join('\n');
+
   return {
     blocos,
-    sqlCompleto: blocos.map(b => b.sql).join('\n'),
+    sqlCompleto,
     totalBlocos,
     aoErro,
-    tipos: modo === 'criar' ? Object.fromEntries(colunas.map(c => [destino(c), tipos[c]])) : null,
+    tipos: modo === 'criar' ? Object.fromEntries(principais.map(f => [f.destino, tipos[f.destino]])) : null,
     avisos,
     totalAvisos,
     avisosGerais
@@ -673,5 +989,6 @@ module.exports = {
   citarIdentificador, separarNomeTabela, citarTabela, literalTexto,
   lerNumeroTexto, numeroParaTexto, lerDataTexto, dataDoSerialExcel, lerBooleano,
   categoriaDoTipo, formatarValor, inferirTipoColuna, normalizarModo,
+  transformarValor, codigoBusca, resolverAlvos,
   gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada
 };

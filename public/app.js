@@ -20,13 +20,14 @@
   const estruturaColada = $('estruturaColada');
   const mapeamentoBox = $('mapeamentoBox');
   const mapeamentoContainer = $('mapeamentoContainer');
-  const aoErroSelect = $('aoErro');
+  const desfazerTudo = $('desfazerTudo');
   const aoErroDica = $('aoErroDica');
   const grupoChavePrimaria = $('grupoChavePrimaria');
 
   let sqlCompletoAtual = '';
 
   function limpar(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+  const valorTag = (nome) => (document.querySelector(`input[name="${nome}"]:checked`) || {}).value;
 
   function carregando(msg) {
     loadingMessage.textContent = msg;
@@ -58,18 +59,18 @@
     const modo = modoAtual();
     grupoChavePrimaria.style.display = modo === 'criar' ? 'block' : 'none';
     if (modo === 'substituir') {
-      aoErroSelect.value = 'desfazer';
-      aoErroSelect.disabled = true;
-      aoErroDica.textContent = 'No modo Substituir é sempre tudo ou nada: se algo falhar, os dados antigos continuam lá.';
+      desfazerTudo.checked = true;
+      desfazerTudo.disabled = true;
+      aoErroDica.textContent = 'No modo Substituir é sempre tudo ou nada.';
     } else {
-      aoErroSelect.disabled = false;
-      aoErroDica.textContent = $('bancoDados').value === 'mysql' && aoErroSelect.value === 'continuar'
-        ? 'No MySQL, para pular linhas com erro, rode o script com "mysql --force" ou ligue "Continue on SQL script error" no Workbench.'
-        : '';
+      desfazerTudo.disabled = false;
+      if (desfazerTudo.checked) aoErroDica.textContent = 'Erro marcado: se uma linha falhar, nada é gravado.';
+      else if ($('bancoDados').value === 'mysql') aoErroDica.textContent = 'Erro desmarcado: a linha com erro é pulada (no MySQL, rode com "mysql --force" ou ligue "Continue on SQL script error" no Workbench).';
+      else aoErroDica.textContent = 'Erro desmarcado: a linha com erro é pulada e as outras seguem.';
     }
   }
   document.querySelectorAll('input[name="modoMigracao"]').forEach(r => r.addEventListener('change', atualizarOpcoesDoModo));
-  aoErroSelect.addEventListener('change', atualizarOpcoesDoModo);
+  desfazerTudo.addEventListener('change', atualizarOpcoesDoModo);
   $('bancoDados').addEventListener('change', atualizarOpcoesDoModo);
   atualizarOpcoesDoModo();
 
@@ -90,14 +91,99 @@
       .filter(Boolean);
   }
 
+  // Nome parecido: ignora maiúsculas, acentos, símbolos e o prefixo comum da tabela
+  // (Fone -> cliFone, cliRgInscr -> cliRgInsc, cliFatCidadeCodIBGE -> cliFatCidCodIBGE).
+  const normalizar = (t) => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  function semelhanca(a, b) {
+    a = normalizar(a); b = normalizar(b);
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const pares = (t) => Array.from({ length: t.length - 1 }, (_, i) => t.slice(i, i + 2));
+    const A = pares(a);
+    const B = pares(b);
+    const total = A.length + B.length;
+    let iguais = 0;
+    for (const x of A) { const k = B.indexOf(x); if (k >= 0) { iguais++; B.splice(k, 1); } }
+    return (2 * iguais) / total;
+  }
+  function prefixoComum(nomes) {
+    const contagem = {};
+    for (const n of nomes) { const m = /^([a-z]{2,4})[A-Z_]/.exec(n); if (m) contagem[m[1]] = (contagem[m[1]] || 0) + 1; }
+    const [melhor, qtd] = Object.entries(contagem).sort((x, y) => y[1] - x[1])[0] || [];
+    return qtd && qtd >= nomes.length * 0.4 ? melhor : '';
+  }
+  function sugerirDestino(origem, destinos, prefixo) {
+    const alvo = normalizar(origem);
+    const semPrefixo = prefixo && alvo.startsWith(prefixo) ? alvo.slice(prefixo.length) : alvo;
+    const igual = destinos.find(d => normalizar(d) === alvo);
+    if (igual) return { destino: igual, parecido: false };
+    const tira = (d) => { const n = normalizar(d); return prefixo && n.startsWith(prefixo) ? n.slice(prefixo.length) : n; };
+    const semPref = destinos.find(d => tira(d) === semPrefixo);
+    if (semPref) return { destino: semPref, parecido: true };
+    let melhor = null;
+    for (const d of destinos) {
+      const nota = Math.max(semelhanca(origem, d), semelhanca(semPrefixo, tira(d)));
+      if (nota >= 0.72 && (!melhor || nota > melhor.nota)) melhor = { nota, destino: d };
+    }
+    return melhor ? { destino: melhor.destino, parecido: true } : null;
+  }
+
+  // Configuração das opções "buscar ID" e "gravar em outra tabela", guardada por coluna.
+  const configMapeamento = {};
+  const sugeridosParecidos = new Set(); // colunas pré-selecionadas por nome parecido (o usuário deve conferir)
+
+  function campoConfig(origem, chave, placeholder, titulo) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = placeholder;
+    input.title = titulo;
+    input.value = (configMapeamento[origem] || {})[chave] || '';
+    input.addEventListener('input', () => {
+      configMapeamento[origem] = configMapeamento[origem] || {};
+      configMapeamento[origem][chave] = input.value.trim();
+    });
+    return input;
+  }
+
+  function desenharConfig(linha, select, origem, destinos) {
+    const antigo = linha.querySelector('.mapeamento-extra');
+    if (antigo) antigo.remove();
+    if (select.value !== '#busca' && select.value !== '#extra') return;
+    const caixa = document.createElement('div');
+    caixa.className = 'mapeamento-extra';
+    if (select.value === '#busca') {
+      const coluna = campoConfig(origem, 'coluna', 'coluna desta tabela', 'Coluna da tabela de destino que recebe o ID (ex: proCestId)');
+      coluna.setAttribute('list', 'listaDestinos');
+      caixa.append(coluna,
+        campoConfig(origem, 'tabela', 'buscar na tabela', 'Tabela onde procurar (ex: proCEST)'),
+        campoConfig(origem, 'campoCodigo', 'pela coluna', 'Coluna com o código igual ao da planilha (ex: cesCodigo)'),
+        campoConfig(origem, 'campoId', 'e pegar o ID', 'Coluna do ID a gravar (ex: cesId)'),
+        campoConfig(origem, 'digitos', 'dígitos (opcional)', 'Só números, completando com zeros à esquerda até este tamanho (ex: 7 no CEST, 8 no NCM)'));
+    } else {
+      caixa.append(
+        campoConfig(origem, 'tabela', 'outra tabela', 'Tabela onde gravar (ex: codBarras)'),
+        campoConfig(origem, 'coluna', 'coluna', 'Coluna onde gravar o valor (ex: cdbCodigo). Vários valores na célula separados por ; viram vários registros.'),
+        campoConfig(origem, 'vinculo', 'coluna do vínculo', 'Coluna da outra tabela que guarda a chave deste registro (ex: cdbIdProd)'));
+    }
+    linha.appendChild(caixa);
+  }
+
   function atualizarMapeamentoColunas() {
     const marcadas = colunasMarcadas();
     const destinos = colunasDestinoColadas();
+    // Guarda o que o usuário já escolheu, para não perder ao redesenhar.
+    const escolhidos = {};
+    document.querySelectorAll('.select-mapeamento').forEach(s => { escolhidos[s.dataset.colunaOrigem] = s.value; });
     limpar(mapeamentoContainer);
     if (!marcadas.length || !destinos.length) {
       mapeamentoBox.style.display = 'none';
       return;
     }
+    let lista = $('listaDestinos');
+    if (!lista) { lista = document.createElement('datalist'); lista.id = 'listaDestinos'; document.body.appendChild(lista); }
+    limpar(lista);
+    destinos.forEach(d => lista.appendChild(new Option(d, d)));
+    const prefixo = prefixoComum(destinos);
     marcadas.forEach(origem => {
       const linha = document.createElement('div');
       linha.style.cssText = 'display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px; margin-bottom:6px; font-size:11px;';
@@ -112,12 +198,54 @@
       select.style.cssText = 'font-size:11px; padding:3px;';
       select.appendChild(new Option(`(mesmo nome: ${origem})`, ''));
       destinos.forEach(d => select.appendChild(new Option(d, d)));
-      const igual = destinos.find(d => d.toLowerCase() === origem.toLowerCase());
-      if (igual) select.value = igual;
+      select.appendChild(new Option('🔎 Buscar o ID em outra tabela…', '#busca'));
+      select.appendChild(new Option('➕ Gravar em outra tabela…', '#extra'));
+      select.appendChild(new Option('🚫 Não levar esta coluna', '#ignorar'));
+      if (escolhidos[origem] !== undefined && (escolhidos[origem] === '' || [...select.options].some(o => o.value === escolhidos[origem]) )) {
+        select.value = escolhidos[origem];
+      } else {
+        sugeridosParecidos.delete(origem);
+        const s = sugerirDestino(origem, destinos, prefixo);
+        if (s) {
+          select.value = s.destino;
+          if (s.parecido) sugeridosParecidos.add(origem);
+        }
+      }
+      if (sugeridosParecidos.has(origem)) {
+        const aviso = document.createElement('span');
+        aviso.className = 'mapeamento-sugerido';
+        aviso.textContent = ' (nome parecido: confira)';
+        nome.appendChild(aviso);
+      }
+      select.addEventListener('change', () => {
+        sugeridosParecidos.delete(origem);
+        const aviso = nome.querySelector('.mapeamento-sugerido');
+        if (aviso) aviso.remove();
+        desenharConfig(linha, select, origem, destinos);
+      });
       linha.append(nome, seta, select);
       mapeamentoContainer.appendChild(linha);
+      desenharConfig(linha, select, origem, destinos);
     });
     mapeamentoBox.style.display = 'block';
+  }
+
+  // Monta o mapeamento que vai para o servidor.
+  function montarMapeamento() {
+    const mapeamento = {};
+    const extras = {};
+    document.querySelectorAll('.select-mapeamento').forEach(s => {
+      const origem = s.dataset.colunaOrigem;
+      const c = configMapeamento[origem] || {};
+      if (s.value === '#ignorar') mapeamento[origem] = false;
+      else if (s.value === '#busca') {
+        mapeamento[origem] = { tipo: 'busca', coluna: c.coluna, tabela: c.tabela, campoCodigo: c.campoCodigo, campoId: c.campoId, digitos: c.digitos || undefined, rotulo: origem };
+      } else if (s.value === '#extra') {
+        mapeamento[origem] = { tipo: 'extra', tabela: c.tabela, coluna: c.coluna };
+        if (c.tabela && c.vinculo && !extras[c.tabela]) extras[c.tabela] = { vinculo: c.vinculo };
+      } else if (s.value) mapeamento[origem] = s.value;
+    });
+    return { mapeamento, extras };
   }
 
   // ------- Leitura das colunas -------
@@ -193,8 +321,27 @@
   estruturaColada.addEventListener('input', atualizarMapeamentoColunas);
 
   // ------- Resultado -------
+  // No app instalado a cópia vai pelo processo principal do Electron (a página não tem
+  // permissão de área de transferência). No navegador usa a API normal, com plano B.
+  async function copiarTexto(texto) {
+    if (window.electronAPI && window.electronAPI.copiarTexto) {
+      try { if (await window.electronAPI.copiarTexto(texto)) return; } catch { /* tenta o próximo */ }
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(texto); return; } catch { /* tenta o próximo */ }
+    }
+    const area = document.createElement('textarea');
+    area.value = texto;
+    area.style.cssText = 'position: fixed; top: 0; left: 0; opacity: 0;';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('não copiou');
+  }
+
   function copiar(texto, botao, erroMsg) {
-    navigator.clipboard.writeText(texto).then(() => {
+    copiarTexto(texto).then(() => {
       const original = botao.textContent;
       botao.textContent = '✅ Copiado!';
       setTimeout(() => { botao.textContent = original; }, 1500);
@@ -272,8 +419,7 @@
     btnGerar.disabled = true;
     resultadoDiv.style.display = 'none';
 
-    const mapeamento = {};
-    document.querySelectorAll('.select-mapeamento').forEach(s => { if (s.value) mapeamento[s.dataset.colunaOrigem] = s.value; });
+    const { mapeamento, extras } = montarMapeamento();
 
     const fd = new FormData();
     fd.append('planilha', fileInput.files[0]);
@@ -285,8 +431,9 @@
     fd.append('colunaChave', colunaChaveSelect.value);
     fd.append('estruturaReal', estruturaColada.value || '');
     fd.append('mapeamentoColunas', JSON.stringify(mapeamento));
-    fd.append('formatoNumero', $('formatoNumero').value);
-    fd.append('aoErro', aoErroSelect.value);
+    fd.append('extras', JSON.stringify(extras));
+    fd.append('formatoNumero', valorTag('formatoNumero') || 'br');
+    fd.append('aoErro', desfazerTudo.checked ? 'desfazer' : 'continuar');
     fd.append('criarChavePrimaria', String($('criarChavePrimaria').checked));
 
     try {

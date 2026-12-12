@@ -1,0 +1,115 @@
+// Busca de ID em outra tabela, gravação em tabelas extras e colunas inexistentes.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const g = require('../src/gerador');
+
+const contar = (texto, trecho) => texto.split(trecho).length - 1;
+
+test('coluna que não existe na tabela fica fora do script, com aviso (evita erro de compilação no SQL Server)', () => {
+  const r = g.gerarSqlScript([{ cliId: 1, cliNome: 'Ana', Fone: '62 9999', cliFatFantasia: 'X' }], {
+    nomeTabela: 'cliente', banco: 'sqlserver', modo: 'inserir',
+    tiposReais: { cliId: 'int', cliNome: 'varchar', cliFone: 'varchar', cliFantasia: 'varchar' }
+  });
+  assert.ok(!r.sqlCompleto.includes('[Fone]'));
+  assert.ok(!r.sqlCompleto.includes('cliFatFantasia]'));
+  assert.match(r.avisosGerais[0], /não existem na tabela cliente: Fone, cliFatFantasia/);
+  assert.match(r.sqlCompleto, /-- AVISO: Ficaram fora do script/);
+});
+
+test('mapeamento com "não migrar" (false) tira a coluna do script', () => {
+  const r = g.gerarSqlScript([{ id: 1, lixo: 'x' }], { nomeTabela: 't', banco: 'sqlserver', modo: 'inserir', mapeamento: { lixo: false } });
+  assert.ok(!r.sqlCompleto.includes('lixo'));
+});
+
+test('busca de ID: CEST vira subconsulta, com zero à esquerda e aviso se não achar (SQL Server)', () => {
+  const r = g.gerarSqlScript([{ id: 1, cest: '1.001.00' }, { id: 2, cest: 100200 }, { id: 3, cest: '' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar',
+    mapeamento: { id: 'proId', cest: { tipo: 'busca', coluna: 'proCestId', tabela: 'proCEST', campoCodigo: 'cesCodigo', campoId: 'cesId', digitos: 7, rotulo: 'CEST' } }
+  });
+  assert.match(r.sqlCompleto, /\[proCestId\] = \(SELECT TOP 1 \[cesId\] FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\)/);
+  assert.match(r.sqlCompleto, /WHERE \[cesCodigo\] = N'0100200'/);
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\) PRINT N'Linha 2 da planilha: CEST "0100100" não existe em proCEST \(campo gravado vazio\)\.';/);
+  // Linha 4 (CEST vazio): NULL e nenhum aviso.
+  assert.ok(!r.sqlCompleto.includes('Linha 4 da planilha: CEST'));
+  assert.match(r.sqlCompleto, /-- Busca de ID: cest -> proCestId \(proCEST\.cesCodigo\)/);
+});
+
+test('busca de ID no PostgreSQL usa LIMIT e o aviso vai como NOTICE dentro do bloco DO', () => {
+  const r = g.gerarSqlScript([{ id: 1, cest: '0100100' }], {
+    nomeTabela: 'produto', banco: 'postgres', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: { cest: { tipo: 'busca', coluna: 'cest_id', tabela: 'cest', campoCodigo: 'codigo', campoId: 'id' } }
+  });
+  assert.match(r.sqlCompleto, /\(SELECT "id" FROM "cest" WHERE "codigo" = '0100100' LIMIT 1\)/);
+  assert.match(r.sqlCompleto, /DO \$mig\$ BEGIN\n {2}IF NOT EXISTS \(SELECT 1 FROM "cest" WHERE "codigo" = '0100100'\) THEN RAISE NOTICE '%', 'Linha 2/);
+  assert.match(r.sqlCompleto, /END \$mig\$;/);
+});
+
+test('gravar em outra tabela: código de barras entra em codBarras ligado pela chave, sem duplicar', () => {
+  const r = g.gerarSqlScript([{ id: 10, nome: 'Sabão', ean: '7891234567895' }, { id: 11, nome: 'Água', ean: '' }, { id: 12, nome: 'Sal', ean: '111; 222' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar',
+    mapeamento: { id: 'proId', nome: 'proDescricao', ean: { tipo: 'extra', tabela: 'codBarras', coluna: 'cdbCodigo', transformar: 'texto' } },
+    extras: { codBarras: { vinculo: 'cdbIdProd' } }
+  });
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[codBarras\] WHERE \[cdbIdProd\] = 10 AND \[cdbCodigo\] = N'7891234567895'\)\n {4}INSERT INTO \[codBarras\] \(\[cdbIdProd\], \[cdbCodigo\]\) VALUES \(10, N'7891234567895'\);/);
+  // Linha sem código de barras não grava nada; "111; 222" vira dois registros.
+  assert.equal(contar(r.sqlCompleto, 'INSERT INTO [codBarras]'), 3);
+  assert.match(r.sqlCompleto, /VALUES \(12, N'222'\)/);
+  // Com tabela extra, a linha inteira é uma transação: ou entra tudo, ou nada.
+  assert.match(r.sqlCompleto, /BEGIN TRY\n {2}BEGIN TRANSACTION;/);
+  assert.match(r.sqlCompleto, /IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;/);
+  assert.match(r.sqlCompleto, /-- Grava também em: codBarras \(cdbCodigo\)/);
+});
+
+test('tabela extra sem coluna de vínculo dá erro claro', () => {
+  assert.throws(() => g.gerarSqlScript([{ id: 1, ean: '1' }], {
+    nomeTabela: 'p', banco: 'sqlserver', modo: 'inserir', mapeamento: { ean: { tipo: 'extra', tabela: 'cb', coluna: 'cod' } }
+  }), /coluna de vínculo da tabela cb/);
+});
+
+test('gravar em outra tabela no MySQL e no PostgreSQL', () => {
+  const cfg = {
+    nomeTabela: 'produto', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: { ean: { tipo: 'extra', tabela: 'barras', coluna: 'codigo', transformar: 'texto' } },
+    extras: { barras: { vinculo: 'produto_id' } }
+  };
+  const my = g.gerarSqlScript([{ id: 5, ean: '789' }], { ...cfg, banco: 'mysql' });
+  assert.match(my.sqlCompleto, /INSERT INTO `barras` \(`produto_id`, `codigo`\) SELECT 5, '789' FROM DUAL WHERE NOT EXISTS \(SELECT 1 FROM `barras` WHERE `produto_id` = 5 AND `codigo` = '789'\);/);
+  const pg = g.gerarSqlScript([{ id: 5, ean: '789' }], { ...cfg, banco: 'postgres' });
+  assert.match(pg.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM "barras" WHERE "produto_id" = 5 AND "codigo" = '789'\) THEN\n {4}INSERT INTO "barras"/);
+});
+
+test('transformações', () => {
+  assert.equal(g.transformarValor('123.456.789-0', 'cpfcnpj'), '01234567890');
+  assert.equal(g.transformarValor(12345678000190, 'pfpj'), 1);
+  assert.equal(g.transformarValor('123.456.789-01', 'pfpj'), 0);
+  assert.equal(g.transformarValor(' cx ', 'maiusculo'), 'CX');
+  assert.equal(g.transformarValor('74.954-171', 'digitos'), '74954171');
+  assert.equal(g.codigoBusca(38089429, { digitos: 8 }), '38089429');
+  assert.equal(g.codigoBusca('0101.21.00', { digitos: 8 }), '01012100');
+  assert.equal(g.codigoBusca('   ', { digitos: 8 }), null);
+});
+
+test('mapeamento inválido vindo da tela gera erro claro', () => {
+  assert.throws(() => g.resolverAlvos('x', { tipo: 'busca', coluna: 'a' }), /tabela onde buscar o ID/);
+  assert.throws(() => g.resolverAlvos('x', { tipo: 'outro' }), /Tipo de mapeamento desconhecido/);
+});
+
+test('produto com CEST buscado pelo código e vários códigos de barras, em qualquer banco', () => {
+  const linhas = [{ id: 25, nome: 'Detergente', cest: '11.001.00', ean: '7891234567895;7891234567888' }];
+  const cfg = {
+    nomeTabela: 'produto', modo: 'inserir', aoErro: 'continuar',
+    tiposReais: { proId: 'int', proDescricao: 'varchar', proCestId: 'int' },
+    mapeamento: {
+      id: 'proId', nome: 'proDescricao',
+      cest: { tipo: 'busca', coluna: 'proCestId', tabela: 'proCEST', campoCodigo: 'cesCodigo', campoId: 'cesId', digitos: 7 },
+      ean: { tipo: 'extra', tabela: 'codBarras', coluna: 'cdbCodigo' }
+    },
+    extras: { codBarras: { vinculo: 'cdbIdProd' } }
+  };
+  const ss = g.gerarSqlScript(linhas, { ...cfg, banco: 'sqlserver' }).sqlCompleto;
+  assert.match(ss, /\(SELECT TOP 1 \[cesId\] FROM \[proCEST\] WHERE \[cesCodigo\] = N'1100100'\)/);
+  assert.match(ss, /WHERE \[cdbIdProd\] = 25 AND \[cdbCodigo\] = N'7891234567895'\)/);
+  assert.equal(contar(ss, 'INSERT INTO [codBarras]'), 2);
+  const my = g.gerarSqlScript(linhas, { ...cfg, banco: 'mysql' }).sqlCompleto;
+  assert.match(my, /\(SELECT `cesId` FROM `proCEST` WHERE `cesCodigo` = '1100100' LIMIT 1\)/);
+});

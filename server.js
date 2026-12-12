@@ -16,7 +16,7 @@ app.disable('x-powered-by');
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: LIMITE_ARQUIVO_MB * 1024 * 1024, files: 1, fields: 20 },
+  limits: { fileSize: LIMITE_ARQUIVO_MB * 1024 * 1024, files: 1, fields: 30, fieldSize: 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
     if (EXTENSOES.includes(ext)) return cb(null, true);
@@ -76,6 +76,7 @@ app.post('/api/gerar-sql', upload.single('planilha'), (req, res, next) => {
     if (linhas.length === 0) return res.status(400).json({ erro: `A aba "${aba}" não possui linhas com dados.` });
 
     const r = gerarSqlScript(linhas, {
+      extras: lerJson(b.extras, {}),
       nomeTabela: b.nomeTabela,
       banco: b.bancoDados,
       modo: b.modoMigracao,

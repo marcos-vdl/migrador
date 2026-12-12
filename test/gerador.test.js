@@ -162,10 +162,11 @@ test('apenas a chave selecionada: SQL Server só insere se não existir', () => 
 test('mapeamento de colunas e tipos reais', () => {
   const r = g.gerarSqlScript([{ Id: '7', Nome: 'x' }], {
     nomeTabela: 'cli', banco: 'sqlserver', modo: 'inserir', aoErro: 'desfazer',
-    mapeamento: { Id: 'cliId' }, tiposReais: { cliid: 'int', nome: 'varchar' }
+    mapeamento: { Id: 'cliid' }, tiposReais: { cliId: 'int', nome: 'varchar' }
   });
+  // Usa a grafia exata do banco, mesmo que a planilha e o mapeamento escrevam diferente.
   assert.match(r.sqlCompleto, /WHERE \[cliId\] = 7\)/);
-  assert.match(r.sqlCompleto, /\[Nome\] = N'x'/);
+  assert.match(r.sqlCompleto, /\[nome\] = N'x'/);
 });
 
 test('duas colunas mapeadas para o mesmo destino geram erro claro', () => {
