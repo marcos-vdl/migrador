@@ -155,3 +155,20 @@ test('vínculo com valor fixo (cliente_empresa) entra uma vez só, mesmo rodando
   const r = await cliente.query('SELECT cli_id, emp_id FROM migrador_teste.cli_emp ORDER BY cli_id');
   assert.deepEqual(r.rows, [{ cli_id: 1, emp_id: 1 }, { cli_id: 2, emp_id: 1 }]);
 });
+
+test('script de consulta encontra a tabela de vínculo (todo registro tem) e ignora as outras', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.emp (id int PRIMARY KEY);
+    INSERT INTO migrador_teste.emp VALUES (1), (2);
+    CREATE TABLE migrador_teste.pessoa (id int PRIMARY KEY, nome text);
+    INSERT INTO migrador_teste.pessoa VALUES (1, 'a'), (2, 'b');
+    CREATE TABLE migrador_teste.pessoa_emp (id serial PRIMARY KEY, emp_id int NOT NULL REFERENCES migrador_teste.emp(id),
+      pessoa_id int NOT NULL REFERENCES migrador_teste.pessoa(id));
+    INSERT INTO migrador_teste.pessoa_emp (emp_id, pessoa_id) VALUES (1, 1), (1, 2), (2, 1);
+    CREATE TABLE migrador_teste.pedido (id serial PRIMARY KEY, pessoa_id int NOT NULL REFERENCES migrador_teste.pessoa(id), total numeric NOT NULL);
+    INSERT INTO migrador_teste.pedido (pessoa_id, total) VALUES (1, 10);`);
+  const { scriptConsultaEstrutura, lerVinculosColados, lerEstruturaColada } = require('../src/gerador');
+  const r = await cliente.query(scriptConsultaEstrutura('migrador_teste.pessoa', 'postgres'));
+  const texto = r.rows[0].estrutura;
+  assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'text' });
+  assert.deepEqual(lerVinculosColados(texto), [{ tabela: 'migrador_teste.pessoa_emp', vinculo: 'pessoa_id', fixos: { emp_id: '1' } }]);
+});

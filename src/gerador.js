@@ -962,6 +962,11 @@ function gerarSqlScript(linhas, cfg = {}) {
 
 // Scripts que o usuário roda no banco de destino para descobrir os tipos reais das colunas.
 // O do SQL Server usa FOR XML PATH (funciona do 2008 em diante), e não STRING_AGG (só 2017+).
+//
+// No SQL Server e no PostgreSQL ele também procura as TABELAS DE VÍNCULO: tabelas que apontam
+// para esta por chave estrangeira e em que TODO registro desta tem uma linha (ex: cliente_empresa).
+// As outras colunas obrigatórias delas precisam ser chaves estrangeiras (no máximo 3); o valor
+// sugerido é o mais usado. Elas saem no fim como  ;@schema.tabela:colunaVinculo:coluna=valor,...
 function scriptConsultaEstrutura(nomeTabela, banco) {
   const partes = separarNomeTabela(nomeTabela);
   const tabela = partes[partes.length - 1];
@@ -970,13 +975,81 @@ function scriptConsultaEstrutura(nomeTabela, banco) {
 
   if (banco === 'sqlserver') {
     const completa = literalTexto(partes.map(p => citarIdentificador(p, banco)).join('.'), banco);
-    return `SELECT STUFF((
+    // Colunas obrigatórias que o script precisa preencher: NOT NULL, sem padrão, sem IDENTITY,
+    // não calculadas e não rowversion.
+    const obrigatoria = (c) => `${c}.object_id = @filha AND ${c}.is_nullable = 0 AND ${c}.is_identity = 0 AND ${c}.is_computed = 0
+           AND ${c}.default_object_id = 0 AND ${c}.system_type_id <> 189 AND ${c}.name <> @colFilha`;
+    return `SET NOCOUNT ON;
+DECLARE @obj int = OBJECT_ID(${completa});
+DECLARE @estrutura nvarchar(max) = STUFF((
   SELECT ';' + c.name + ':' + t.name
   FROM sys.columns c
   JOIN sys.types t ON c.user_type_id = t.user_type_id
-  WHERE c.object_id = OBJECT_ID(${completa})
+  WHERE c.object_id = @obj
   ORDER BY c.column_id
-  FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS estrutura;`;
+  FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '');
+
+-- Tabelas de vínculo (ex: cliente_empresa): apontam para esta por chave estrangeira e
+-- TODO registro desta tem uma linha nelas. Saem no fim como @tabela:coluna:fixo=valor.
+DECLARE @vinculos nvarchar(max) = N'', @tem int = 0, @filha int, @colFilha sysname, @colPai sysname,
+        @nomePai nvarchar(600), @nomeFilha nvarchar(600), @sql nvarchar(max), @faltam int,
+        @fixos nvarchar(max), @col sysname, @valor nvarchar(4000);
+SET @nomePai = QUOTENAME(OBJECT_SCHEMA_NAME(@obj)) + N'.' + QUOTENAME(OBJECT_NAME(@obj));
+IF @obj IS NOT NULL
+BEGIN
+  SET @sql = N'SELECT @n = COUNT(*) FROM (SELECT TOP 1 1 AS x FROM ' + @nomePai + N') a';
+  EXEC sp_executesql @sql, N'@n int OUTPUT', @tem OUTPUT;
+END
+IF @tem > 0
+BEGIN
+  DECLARE fks CURSOR LOCAL FAST_FORWARD FOR
+    SELECT fkc.parent_object_id, pc.name, rc.name
+    FROM sys.foreign_keys fk
+    JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+    JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+    JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+    WHERE fk.referenced_object_id = @obj AND fk.parent_object_id <> @obj
+      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1);
+  OPEN fks;
+  FETCH NEXT FROM fks INTO @filha, @colFilha, @colPai;
+  WHILE @@FETCH_STATUS = 0
+  BEGIN
+    SET @nomeFilha = QUOTENAME(OBJECT_SCHEMA_NAME(@filha)) + N'.' + QUOTENAME(OBJECT_NAME(@filha));
+    IF NOT EXISTS (SELECT 1 FROM sys.columns c
+                   WHERE ${obrigatoria('c')}
+                     AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns f WHERE f.parent_object_id = @filha AND f.parent_column_id = c.column_id))
+       AND (SELECT COUNT(*) FROM sys.columns c WHERE ${obrigatoria('c')}) <= 3
+    BEGIN
+      SET @sql = N'SELECT @n = COUNT(*) FROM ' + @nomePai + N' p WHERE NOT EXISTS (SELECT 1 FROM ' + @nomeFilha
+        + N' f WHERE f.' + QUOTENAME(@colFilha) + N' = p.' + QUOTENAME(@colPai) + N')';
+      EXEC sp_executesql @sql, N'@n int OUTPUT', @faltam OUTPUT;
+      IF @faltam = 0
+      BEGIN
+        SET @fixos = N'';
+        DECLARE obrig CURSOR LOCAL FAST_FORWARD FOR
+          SELECT c.name FROM sys.columns c WHERE ${obrigatoria('c')} ORDER BY c.column_id;
+        OPEN obrig;
+        FETCH NEXT FROM obrig INTO @col;
+        WHILE @@FETCH_STATUS = 0
+        BEGIN
+          SET @valor = NULL;
+          SET @sql = N'SELECT TOP 1 @v = CONVERT(nvarchar(4000), ' + QUOTENAME(@col) + N') FROM ' + @nomeFilha
+            + N' GROUP BY ' + QUOTENAME(@col) + N' ORDER BY COUNT(*) DESC';
+          EXEC sp_executesql @sql, N'@v nvarchar(4000) OUTPUT', @valor OUTPUT;
+          SET @fixos = @fixos + CASE WHEN @fixos = N'' THEN N'' ELSE N',' END + @col + N'=' + ISNULL(@valor, N'');
+          FETCH NEXT FROM obrig INTO @col;
+        END
+        CLOSE obrig;
+        DEALLOCATE obrig;
+        SET @vinculos = @vinculos + N';@' + OBJECT_SCHEMA_NAME(@filha) + N'.' + OBJECT_NAME(@filha) + N':' + @colFilha + N':' + @fixos;
+      END
+    END
+    FETCH NEXT FROM fks INTO @filha, @colFilha, @colPai;
+  END
+  CLOSE fks;
+  DEALLOCATE fks;
+END
+SELECT @estrutura + @vinculos AS estrutura;`;
   }
   if (banco === 'mysql') {
     return `SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ';') AS estrutura
@@ -984,10 +1057,60 @@ FROM INFORMATION_SCHEMA.COLUMNS
 WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   AND TABLE_NAME = ${lit(tabela)};`;
   }
-  return `SELECT string_agg(column_name || ':' || data_type, ';' ORDER BY ordinal_position) AS estrutura
-FROM information_schema.columns
-WHERE table_schema = ${schema ? lit(schema) : 'current_schema()'}
-  AND table_name = ${lit(tabela)};`;
+
+  // PostgreSQL: query_to_xml roda as contagens dentro de um SELECT só, sem precisar de função.
+  const regclass = lit((schema ? `"${schema.replace(/"/g, '""')}".` : '') + `"${tabela.replace(/"/g, '""')}"`);
+  const obrigatoria = (o) => `${o}.attrelid = con.conrelid AND ${o}.attnum > 0 AND NOT ${o}.attisdropped AND ${o}.attnotnull
+          AND NOT ${o}.atthasdef AND ${o}.attidentity = '' AND ${o}.attgenerated = '' AND ${o}.attnum <> con.conkey[1]`;
+  return `SELECT (
+  SELECT string_agg(column_name || ':' || data_type, ';' ORDER BY ordinal_position)
+  FROM information_schema.columns
+  WHERE table_schema = ${schema ? lit(schema) : 'current_schema()'}
+    AND table_name = ${lit(tabela)}
+) || COALESCE((
+  -- Tabelas de vínculo (ex: cliente_empresa): apontam para esta por chave estrangeira e
+  -- TODO registro desta tem uma linha nelas. Saem no fim como @tabela:coluna:fixo=valor.
+  SELECT string_agg(';@' || n.nspname || '.' || c.relname || ':' || a.attname || ':' || COALESCE((
+      SELECT string_agg(o.attname || '=' || COALESCE((xpath('/row/v/text()', query_to_xml(
+        format('SELECT %I::text AS v FROM %s GROUP BY 1 ORDER BY count(*) DESC LIMIT 1', o.attname, con.conrelid::regclass),
+        false, true, '')))[1]::text, ''), ',' ORDER BY o.attnum)
+      FROM pg_attribute o WHERE ${obrigatoria('o')}
+    ), ''), '')
+  FROM pg_constraint con
+  JOIN pg_class c ON c.oid = con.conrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+  JOIN pg_attribute r ON r.attrelid = con.confrelid AND r.attnum = con.confkey[1]
+  WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+    AND con.confrelid = to_regclass(${regclass}) AND con.conrelid <> con.confrelid
+    AND NOT EXISTS (SELECT 1 FROM pg_attribute o WHERE ${obrigatoria('o')}
+          AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = con.conrelid AND k.contype = 'f' AND o.attnum = ANY (k.conkey)))
+    AND (SELECT count(*) FROM pg_attribute o WHERE ${obrigatoria('o')}) <= 3
+    AND (xpath('/row/n/text()', query_to_xml(
+          format('SELECT count(*) AS n FROM (SELECT 1 FROM %s LIMIT 1) x', con.confrelid::regclass), false, true, '')))[1]::text::int > 0
+    AND (xpath('/row/n/text()', query_to_xml(
+          format('SELECT count(*) AS n FROM %s p WHERE NOT EXISTS (SELECT 1 FROM %s f WHERE f.%I = p.%I)',
+                 con.confrelid::regclass, con.conrelid::regclass, a.attname, r.attname), false, true, '')))[1]::text::int = 0
+), '') AS estrutura;`;
+}
+
+// Tabelas de vínculo que o script de consulta encontrou: ";@schema.tabela:coluna:fixo=valor,fixo2=valor".
+function lerVinculosColados(texto) {
+  const lista = [];
+  if (!texto || typeof texto !== 'string') return lista;
+  texto.trim().split(';').forEach(item => {
+    const s = item.trim();
+    if (!s.startsWith('@')) return;
+    const [tabela, vinculo, ...resto] = s.slice(1).split(':');
+    if (!tabela || !vinculo) return;
+    const fixos = {};
+    resto.join(':').split(',').forEach(par => {
+      const i = par.indexOf('=');
+      if (i > 0) fixos[par.slice(0, i).trim()] = par.slice(i + 1).trim();
+    });
+    lista.push({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos });
+  });
+  return lista;
 }
 
 // Lê a linha "coluna:tipo;coluna:tipo" que o script de consulta devolve.
@@ -995,6 +1118,7 @@ function lerEstruturaColada(texto) {
   const mapa = {};
   if (!texto || typeof texto !== 'string') return mapa;
   texto.trim().split(';').forEach(par => {
+    if (par.trim().startsWith('@')) return; // tabela de vínculo, não é coluna
     const idx = par.indexOf(':');
     if (idx === -1) return;
     const coluna = par.slice(0, idx).trim();
@@ -1010,5 +1134,5 @@ module.exports = {
   lerNumeroTexto, numeroParaTexto, lerDataTexto, dataDoSerialExcel, lerBooleano,
   categoriaDoTipo, formatarValor, inferirTipoColuna, normalizarModo,
   transformarValor, codigoBusca, resolverAlvos,
-  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada
+  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerVinculosColados
 };

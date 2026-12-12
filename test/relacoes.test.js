@@ -133,3 +133,17 @@ test('valor fixo + colunas da planilha: produto_empresa atualiza o preço em vez
   });
   assert.match(r.sqlCompleto, /IF EXISTS \(SELECT 1 FROM \[produto_empresa\] WHERE \[proId\] = 25 AND \[empId\] = 1\)\n {2}UPDATE \[produto_empresa\] SET \[proVenda\] = 3\.49 WHERE \[proId\] = 25 AND \[empId\] = 1;\nELSE\n {2}INSERT INTO \[produto_empresa\] \(\[proId\], \[empId\], \[proVenda\]\) VALUES \(25, 1, 3\.49\);/);
 });
+
+test('resultado do script de consulta com tabelas de vínculo: colunas e vínculos lidos separados', () => {
+  const texto = 'cliId:int;cliNome:varchar;@dbo.cliente_empresa:cliId:empId=1,tipo=2';
+  assert.deepEqual(g.lerEstruturaColada(texto), { cliId: 'int', cliNome: 'varchar' });
+  assert.deepEqual(g.lerVinculosColados(texto), [{ tabela: 'dbo.cliente_empresa', vinculo: 'cliId', fixos: { empId: '1', tipo: '2' } }]);
+});
+
+test('script de consulta do SQL Server também procura as tabelas de vínculo', () => {
+  const ss = g.scriptConsultaEstrutura('dbo.cliente', 'sqlserver');
+  assert.match(ss, /sys\.foreign_keys/);
+  assert.match(ss, /WHERE NOT EXISTS \(SELECT 1 FROM ' \+ @nomeFilha/); // todo registro precisa ter vínculo
+  assert.match(ss, /SELECT @estrutura \+ @vinculos AS estrutura;$/);
+  assert.ok(!ss.includes('STRING_AGG'));
+});

@@ -87,6 +87,7 @@
   function colunasDestinoColadas() {
     const texto = estruturaColada.value || '';
     return texto.trim().split(';')
+      .filter(par => !par.trim().startsWith('@')) // tabelas de vínculo, não são colunas
       .map(par => { const i = par.indexOf(':'); return (i === -1 ? par : par.slice(0, i)).trim(); })
       .filter(Boolean);
   }
@@ -249,9 +250,27 @@
       campo('vinculo-coluna', 'coluna do vínculo (ex: cliId)', 'Coluna dessa tabela que recebe a chave do registro principal', dados.vinculo),
       campo('vinculo-fixos', 'valores fixos (ex: empId=1)', 'Valores iguais em toda linha, separados por ; (ex: empId=1; ativo=1)', dados.fixos),
       remover);
+    if (dados.auto) linha.title = 'Encontrada pelo script de consulta: toda linha da tabela de destino tem um registro nela. Confira os valores fixos.';
     $('vinculosContainer').appendChild(linha);
   }
   $('btnAddVinculo').addEventListener('click', () => adicionarVinculo());
+
+  // O script de consulta (SQL Server e PostgreSQL) devolve no fim as tabelas de vínculo que encontrou:
+  // ";@dbo.cliente_empresa:cliId:empId=1". Elas entram sozinhas na lista, se ainda não estiverem lá.
+  function aplicarVinculosDetectados() {
+    const achadas = [];
+    (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('@')).forEach(item => {
+      const [tabela, vinculo, ...resto] = item.slice(1).split(':');
+      if (!tabela || !vinculo) return;
+      achadas.push(tabela.trim());
+      const jaTem = [...document.querySelectorAll('.vinculo-tabela')].some(i => i.value.trim().toLowerCase() === tabela.trim().toLowerCase());
+      if (jaTem) return;
+      adicionarVinculo({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos: resto.join(':').split(',').filter(Boolean).join('; '), auto: true });
+    });
+    $('vinculosDetectados').textContent = achadas.length
+      ? `✔ O script de consulta encontrou: ${achadas.join(', ')}. Confira os valores fixos.`
+      : '';
+  }
 
   function lerFixos(texto) {
     const fixos = {};
@@ -357,6 +376,7 @@
     }
   });
   estruturaColada.addEventListener('input', atualizarMapeamentoColunas);
+  estruturaColada.addEventListener('input', aplicarVinculosDetectados);
 
   // ------- Resultado -------
   // No app instalado a cópia vai pelo processo principal do Electron (a página não tem

@@ -486,10 +486,12 @@
         <!-- Tabelas de vínculo: um registro em outra tabela para cada linha -->
         <div class="chave-pk-box">
           <label>🔗 Gravar também em outras tabelas (para cada linha)</label>
+          <div class="chave-pk-hint" id="vinculosDetectados" style="color: #006000; font-weight: bold; margin: 0 0 4px 0;"></div>
           <div id="vinculosContainer"></div>
           <button type="button" id="btnAddVinculo" class="btn-win98-sm">+ Adicionar tabela</button>
           <div class="chave-pk-hint">
             Ex: tabela <b>cliente_empresa</b>, vínculo <b>cliId</b>, valores fixos <b>empId=1</b>: cada cliente ganha o vínculo com a empresa, sem duplicar.
+            No SQL Server e no PostgreSQL, o script de consulta já encontra essas tabelas e elas entram aqui sozinhas ao colar o resultado.
             Colunas mapeadas para "Gravar em outra tabela" com o mesmo nome de tabela entram nesse mesmo registro (ex: preço em produto_empresa).
           </div>
         </div>
