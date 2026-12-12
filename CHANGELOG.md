@@ -2,6 +2,12 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.3.2
+
+- Coluna de código da outra tabela: basta a grande maioria dos valores ser número (amostra de 1.000 linhas), e colunas com "cript", "hash" ou "senha" no nome nunca entram. O NCM passa a ser buscado por `ncmCodigoNCM` mesmo com alguns códigos diferentes na tabela.
+- Substituir no SQL Server: antes de apagar, confere se outras tabelas (ex: vendas) apontam para os registros. Se apontarem, para sem apagar nada e indica usar "Apenas inserir".
+- Quando várias colunas começam igual (ex: Estoque → `proEstoqueAtual` e `proEstoqueMin`), o Migrador não escolhe sozinho e pede para escolher.
+
 ## 1.3.1
 
 - Busca de ID que não acha o código (ou célula vazia) não apaga mais o valor que o cadastro já tem; em cadastro novo, fica vazio.

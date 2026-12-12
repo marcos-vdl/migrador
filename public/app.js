@@ -61,7 +61,7 @@
     if (modo === 'substituir') {
       desfazerTudo.checked = true;
       desfazerTudo.disabled = true;
-      aoErroDica.textContent = 'No modo Substituir é sempre tudo ou nada.';
+      aoErroDica.textContent = 'No modo Substituir é sempre tudo ou nada. Ele apaga TODOS os registros da tabela: se houver vendas ou outros registros ligados, nada é apagado. Para atualizar, use "Apenas Inserir".';
     } else {
       desfazerTudo.disabled = false;
       if (desfazerTudo.checked) aoErroDica.textContent = 'Erro marcado: se uma linha falhar, nada é gravado.';
@@ -167,6 +167,11 @@
     // 2. Igual sem o prefixo da tabela (Fone -> cliFone, CEST -> proCestId)
     const semPref = ativos.find(c => c.nomes.some(n => tira(n) === semPrefixo));
     if (semPref) return { destino: semPref.valor, parecido: true };
+    // Várias colunas começam igual (Estoque -> proEstoqueAtual e proEstoqueMin): não chuta, pede para escolher.
+    if (semPrefixo.length >= 4) {
+      const comecam = ativos.filter(c => c.nomes.some(n => tira(n).startsWith(semPrefixo)));
+      if (comecam.length >= 2) return { destino: '', ambiguo: true };
+    }
     // 3. Nome parecido
     let melhor = null;
     for (const c of ativos) {
@@ -181,6 +186,7 @@
   // Configuração das opções "buscar ID" e "gravar em outra tabela", guardada por coluna.
   const configMapeamento = {};
   const sugeridosParecidos = new Set(); // colunas pré-selecionadas por nome parecido (o usuário deve conferir)
+  const ambiguos = new Set(); // colunas com várias opções parecidas: o usuário escolhe
 
   function campoConfig(origem, chave, placeholder, titulo) {
     const input = document.createElement('input');
@@ -400,7 +406,9 @@
       } else {
         sugeridosParecidos.delete(origem);
         const s = sugerirDestino(origem, candidatos, prefixo);
-        if (s) {
+        ambiguos.delete(origem);
+        if (s && s.ambiguo) ambiguos.add(origem);
+        else if (s) {
           inicial = s.destino;
           if (s.parecido) sugeridosParecidos.add(origem);
         }
@@ -408,6 +416,7 @@
       let select;
       const combo = criarCombo(opcoes, inicial, () => {
         sugeridosParecidos.delete(origem);
+        ambiguos.delete(origem);
         const aviso = nome.querySelector('.mapeamento-sugerido');
         if (aviso) aviso.remove();
         desenharConfig(linha, select, origem, destinos);
@@ -415,10 +424,10 @@
       select = combo.input;
       select.dataset.colunaOrigem = origem;
       select.placeholder = `(mesmo nome: ${origem}) — digite para buscar`;
-      if (sugeridosParecidos.has(origem)) {
+      if (sugeridosParecidos.has(origem) || ambiguos.has(origem)) {
         const aviso = document.createElement('span');
         aviso.className = 'mapeamento-sugerido';
-        aviso.textContent = ' (nome parecido: confira)';
+        aviso.textContent = ambiguos.has(origem) ? ' (várias colunas parecidas: escolha)' : ' (nome parecido: confira)';
         nome.appendChild(aviso);
       }
       linha.append(nome, seta, combo.caixa);

@@ -213,3 +213,18 @@ test('tabela filha com "a planilha substitui": apaga os códigos antigos do regi
   assert.match(r.sqlCompleto, /DELETE FROM \[codBarras\] WHERE \[cdbIdProd\] = 2990 AND \[cdbCodigo\] NOT IN \(N'9780201379624'\);\nIF NOT EXISTS/);
   assert.ok(!r.sqlCompleto.includes('[cdbIdProd] = 2991'));
 });
+
+test('Substituir no SQL Server confere antes se outras tabelas (ex: vendas) apontam para os registros', () => {
+  const r = g.gerarSqlScript([{ id: 1, nome: 'x', ean: '789' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'substituir',
+    mapeamento: { id: 'proId', nome: 'proDescricao', ean: { tipo: 'extra', tabela: 'dbo.codBarras', coluna: 'cdbCodigo' } },
+    extras: { 'dbo.codBarras': { vinculo: 'cdbIdProd' } }
+  });
+  const s = r.sqlCompleto;
+  assert.match(s, /fk\.referenced_object_id = OBJECT_ID\(N'\[produto\]'\)/);
+  assert.match(s, /NOT IN \(ISNULL\(OBJECT_ID\(N'\[dbo\]\.\[codBarras\]'\), 0\)\)/);
+  assert.match(s, /RAISERROR\(N'Substituir cancelado: a tabela %s tem registros ligados/);
+  // a conferência vem antes de qualquer DELETE
+  assert.ok(s.indexOf('Substituir cancelado') < s.indexOf('DELETE FROM [dbo].[codBarras] WHERE [cdbIdProd] IN'));
+  assert.ok(s.indexOf('BEGIN TRANSACTION') < s.indexOf('DECLARE @mig_ref'));
+});

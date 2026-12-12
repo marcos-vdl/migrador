@@ -743,8 +743,8 @@ function gerarSqlScript(linhas, cfg = {}) {
     L.push(`-- Requisito: a coluna ${pkCitada} precisa ter chave primária ou índice UNIQUE (ON DUPLICATE KEY).`);
   }
   if (modo === 'substituir') {
-    L.push('-- Se outras tabelas apontarem para esta (chave estrangeira), o DELETE falha e');
-    L.push('-- nada é apagado. Isso protege seus dados contra registros órfãos.');
+    L.push('-- Se outras tabelas apontarem para esta (chave estrangeira, ex: vendas), nada é');
+    L.push('-- apagado. Para atualizar registros que já têm movimento, use "Apenas inserir".');
   }
   const cabecalhoFim = L.length; // avisos gerais entram aqui
   L.push('');
@@ -778,6 +778,36 @@ function gerarSqlScript(linhas, cfg = {}) {
     A.push(...ddl);
   }
 
+  if (modo === 'substituir' && banco === 'sqlserver') {
+    // Antes de apagar: se outra tabela (ex: vendaItem) aponta para estes registros, para com uma mensagem
+    // clara em vez do erro de chave estrangeira. As tabelas extras deste script não contam (são limpas antes).
+    const ignorar = tabelasExtras.map(t => `ISNULL(OBJECT_ID(${literalTexto(citarTabela(t, banco), banco)}), 0)`);
+    A.push(`DECLARE @mig_ref nvarchar(300) = NULL, @mig_t nvarchar(300), @mig_c sysname, @mig_sql nvarchar(max), @mig_tem int;
+DECLARE mig_refs CURSOR LOCAL FAST_FORWARD FOR
+  SELECT QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)), pc.name
+  FROM sys.foreign_keys fk
+  JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+  JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+  WHERE fk.referenced_object_id = OBJECT_ID(${tabelaTexto}) AND fk.parent_object_id <> fk.referenced_object_id${ignorar.length ? `
+    AND fk.parent_object_id NOT IN (${ignorar.join(', ')})` : ''};
+OPEN mig_refs;
+FETCH NEXT FROM mig_refs INTO @mig_t, @mig_c;
+WHILE @@FETCH_STATUS = 0 AND @mig_ref IS NULL
+BEGIN
+  SET @mig_sql = N'SELECT @n = COUNT(*) FROM (SELECT TOP 1 1 AS x FROM ' + @mig_t + N' WHERE ' + QUOTENAME(@mig_c) + N' IS NOT NULL) a';
+  EXEC sp_executesql @mig_sql, N'@n int OUTPUT', @mig_tem OUTPUT;
+  IF @mig_tem > 0 SET @mig_ref = @mig_t;
+  FETCH NEXT FROM mig_refs INTO @mig_t, @mig_c;
+END
+CLOSE mig_refs;
+DEALLOCATE mig_refs;
+IF @mig_ref IS NOT NULL
+BEGIN
+  IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+  RAISERROR(N'Substituir cancelado: a tabela %s tem registros ligados a esta (ex: vendas). Nada foi apagado. Use "Apenas inserir", que atualiza os existentes e insere os novos.', 16, 1, @mig_ref);
+  RETURN;
+END`);
+  }
   if (modo === 'substituir') {
     // As tabelas extras ligadas a esta são limpas antes, senão a chave estrangeira barra o DELETE.
     for (const t of [...tabelasExtras].reverse()) {
@@ -1104,8 +1134,8 @@ BEGIN
 END
 
 -- Chaves estrangeiras desta tabela (ex: proCestId -> proCEST.cesId). O Migrador busca o ID pela coluna
--- de código da tabela de lá. Escolha da coluna: com "cod" no nome e só números (ex: ncmCodigoNCM, e não
--- ncmCodigoCript); senão, a de nome (ex: fabNome); senão, a de descrição.
+-- de código da tabela de lá. Escolha da coluna: com "cod" no nome e quase só números (ex: ncmCodigoNCM;
+-- nunca colunas com cript, hash ou senha); senão, a de nome (ex: fabNome); senão, a de descrição.
 -- Saem como #coluna:tabela:colunaId:colunaCodigo:digitos (digitos: todos os códigos numéricos e do mesmo tamanho).
 DECLARE @chaves nvarchar(max) = N'', @fkCol sysname, @refObj int, @refId sysname, @refCod sysname, @digitos int,
         @nomeRef nvarchar(600), @cand sysname, @nao int, @nota int, @notaCand int;
@@ -1130,6 +1160,7 @@ BEGIN
       SELECT c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
       WHERE c.object_id = @refObj AND c.name <> @refId AND t.name IN ('varchar', 'nvarchar', 'char', 'nchar')
         AND (LOWER(c.name) LIKE '%cod%' OR LOWER(c.name) LIKE '%nome%' OR LOWER(c.name) LIKE '%desc%')
+        AND LOWER(c.name) NOT LIKE '%cript%' AND LOWER(c.name) NOT LIKE '%hash%' AND LOWER(c.name) NOT LIKE '%senha%'
       ORDER BY c.column_id;
     OPEN cand;
     FETCH NEXT FROM cand INTO @cand;
@@ -1137,9 +1168,11 @@ BEGIN
     BEGIN
       IF LOWER(@cand) LIKE '%cod%'
       BEGIN
-        SET @sql = N'SELECT @n = COUNT(*) FROM (SELECT TOP 1 1 AS x FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@cand) + N' LIKE ''%[^0-9]%'') a';
+        -- Amostra de até 1000 códigos: se quase todos (95%) são só números, é a coluna de código.
+        SET @sql = N'SELECT @n = ISNULL(SUM(CASE WHEN a.v LIKE ''%[^0-9]%'' THEN 1 ELSE 0 END) * 100 / NULLIF(COUNT(*), 0), 0)'
+          + N' FROM (SELECT TOP 1000 ' + QUOTENAME(@cand) + N' AS v FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@cand) + N' <> '''') a';
         EXEC sp_executesql @sql, N'@n int OUTPUT', @nao OUTPUT;
-        SET @notaCand = CASE WHEN @nao = 0 THEN 4 ELSE 1 END;
+        SET @notaCand = CASE WHEN @nao <= 5 THEN 4 ELSE 1 END;
       END
       ELSE SET @notaCand = CASE WHEN LOWER(@cand) LIKE '%nome%' THEN 3 ELSE 2 END;
       IF @notaCand > @nota
@@ -1157,7 +1190,8 @@ BEGIN
       IF @nota = 4
       BEGIN
         SET @sql = N'SELECT @d = CASE WHEN MIN(LEN(' + QUOTENAME(@refCod) + N')) = MAX(LEN(' + QUOTENAME(@refCod) + N'))'
-          + N' THEN MAX(LEN(' + QUOTENAME(@refCod) + N')) END FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@refCod) + N' <> ''''';
+          + N' THEN MAX(LEN(' + QUOTENAME(@refCod) + N')) END FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@refCod) + N' <> '''''
+          + N' AND ' + QUOTENAME(@refCod) + N' NOT LIKE ''%[^0-9]%''';
         EXEC sp_executesql @sql, N'@d int OUTPUT', @digitos OUTPUT;
       END
       SET @chaves = @chaves + N';#' + @fkCol + N':' + OBJECT_SCHEMA_NAME(@refObj) + N'.' + OBJECT_NAME(@refObj)
@@ -1246,7 +1280,7 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   -- Chaves estrangeiras desta tabela (ex: cest_id -> cest.id): o Migrador busca o ID pela coluna de código
   -- (ou de nome) da tabela de lá. Saem como #coluna:tabela:colunaId:colunaCodigo:digitos.
   SELECT string_agg(';#' || a.attname || ':' || n.nspname || '.' || c.relname || ':' || r.attname || ':' || k.attname || ':' || COALESCE((xpath('/row/d/text()', query_to_xml(
-      format('SELECT CASE WHEN min(length(%1$I)) = max(length(%1$I)) AND bool_and(%1$I ~ ''^[0-9]+$'') THEN max(length(%1$I)) END AS d FROM %2$s WHERE %1$I <> ''''',
+      format('SELECT CASE WHEN min(length(%1$I)) = max(length(%1$I)) THEN max(length(%1$I)) END AS d FROM %2$s WHERE %1$I ~ ''^[0-9]+$''',
              k.attname, con.confrelid::regclass), false, true, '')))[1]::text, ''), '')
   FROM pg_constraint con
   JOIN pg_class c ON c.oid = con.confrelid
@@ -1259,10 +1293,12 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
     WHERE x.attrelid = con.confrelid AND x.attnum > 0 AND NOT x.attisdropped AND x.attnum <> r.attnum
       AND x.atttypid IN ('varchar'::regtype, 'bpchar'::regtype, 'text'::regtype)
       AND (x.attname ILIKE '%cod%' OR x.attname ILIKE '%nome%' OR x.attname ILIKE '%desc%')
+      AND x.attname NOT ILIKE '%cript%' AND x.attname NOT ILIKE '%hash%' AND x.attname NOT ILIKE '%senha%'
     ORDER BY CASE
         WHEN x.attname ILIKE '%cod%' AND (xpath('/row/n/text()', query_to_xml(
-          format('SELECT count(*) AS n FROM (SELECT 1 FROM %s WHERE %I !~ ''^[0-9]*$'' LIMIT 1) z', con.confrelid::regclass, x.attname),
-          false, true, '')))[1]::text::int = 0 THEN 4
+          format('SELECT COALESCE(sum(CASE WHEN v !~ ''^[0-9]+$'' THEN 1 ELSE 0 END) * 100 / NULLIF(count(*), 0), 0) AS n FROM (SELECT %2$I AS v FROM %1$s WHERE %2$I <> '''' LIMIT 1000) z',
+                 con.confrelid::regclass, x.attname),
+          false, true, '')))[1]::text::int <= 5 THEN 4
         WHEN x.attname ILIKE '%nome%' THEN 3
         WHEN x.attname ILIKE '%desc%' THEN 2
         ELSE 1 END DESC, x.attnum
