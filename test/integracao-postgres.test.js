@@ -143,3 +143,15 @@ test('tabela extra com erro: a linha inteira é desfeita (não sobra produto sem
   assert.deepEqual(p.rows, [{ id: 1 }]);
   assert.ok(avisos.some(a => a.startsWith('Linha 3 da planilha:')));
 });
+
+test('vínculo com valor fixo (cliente_empresa) entra uma vez só, mesmo rodando duas vezes', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.cli (id int PRIMARY KEY, nome text);
+    CREATE TABLE migrador_teste.cli_emp (id serial PRIMARY KEY, emp_id int NOT NULL, cli_id int NOT NULL REFERENCES migrador_teste.cli(id));`);
+  const cfg = {
+    nomeTabela: 'migrador_teste.cli', modo: 'inserir',
+    extras: { 'migrador_teste.cli_emp': { vinculo: 'cli_id', fixos: { emp_id: '1' }, sempre: true } }
+  };
+  for (const aoErro of ['continuar', 'desfazer']) await rodar([{ id: 1, nome: 'A' }, { id: 2, nome: 'B' }], { ...cfg, aoErro });
+  const r = await cliente.query('SELECT cli_id, emp_id FROM migrador_teste.cli_emp ORDER BY cli_id');
+  assert.deepEqual(r.rows, [{ cli_id: 1, emp_id: 1 }, { cli_id: 2, emp_id: 1 }]);
+});

@@ -402,6 +402,9 @@
     /* Opções extras do mapeamento (buscar ID / gravar em outra tabela) */
     .mapeamento-extra { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px; margin: 2px 0 4px; }
     .mapeamento-extra input { font-size: 11px !important; padding: 3px 5px !important; }
+    .vinculo-linha { display: grid; grid-template-columns: 1fr 1fr 1.2fr auto; gap: 4px; margin-bottom: 4px; }
+    .vinculo-linha input { font-size: 11px !important; padding: 3px 5px !important; }
+    .vinculo-linha button { padding: 2px 8px; }
     .mapeamento-sugerido { font-weight: normal; color: #806000; font-size: 10px; }
 
     .link-atualizacao {
@@ -478,6 +481,17 @@
           <label for="colunaChave">🔑 Coluna Chave (Chave Primária)</label>
           <select id="colunaChave"></select>
           <div class="chave-pk-hint">Usada para identificar registros existentes nos modos "Apenas Inserir" e "Substituir". Por padrão, a primeira coluna marcada.</div>
+        </div>
+
+        <!-- Tabelas de vínculo: um registro em outra tabela para cada linha -->
+        <div class="chave-pk-box">
+          <label>🔗 Gravar também em outras tabelas (para cada linha)</label>
+          <div id="vinculosContainer"></div>
+          <button type="button" id="btnAddVinculo" class="btn-win98-sm">+ Adicionar tabela</button>
+          <div class="chave-pk-hint">
+            Ex: tabela <b>cliente_empresa</b>, vínculo <b>cliId</b>, valores fixos <b>empId=1</b>: cada cliente ganha o vínculo com a empresa, sem duplicar.
+            Colunas mapeadas para "Gravar em outra tabela" com o mesmo nome de tabela entram nesse mesmo registro (ex: preço em produto_empresa).
+          </div>
         </div>
       </div>
 

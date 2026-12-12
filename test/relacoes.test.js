@@ -113,3 +113,23 @@ test('produto com CEST buscado pelo código e vários códigos de barras, em qua
   const my = g.gerarSqlScript(linhas, { ...cfg, banco: 'mysql' }).sqlCompleto;
   assert.match(my, /\(SELECT `cesId` FROM `proCEST` WHERE `cesCodigo` = '1100100' LIMIT 1\)/);
 });
+
+test('vínculo com valor fixo: cliente_empresa (cliId, empId = 1) para cada linha, sem duplicar', () => {
+  const r = g.gerarSqlScript([{ id: 10034, nome: 'AARON FLORES' }, { id: 3468, nome: 'AARON BRYANT' }], {
+    nomeTabela: 'cliente', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar',
+    mapeamento: { id: 'cliId', nome: 'cliNome' },
+    extras: { cliente_empresa: { vinculo: 'cliId', fixos: { empId: '1' }, sempre: true } }
+  });
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[cliente_empresa\] WHERE \[cliId\] = 10034 AND \[empId\] = 1\)\n {4}INSERT INTO \[cliente_empresa\] \(\[cliId\], \[empId\]\) VALUES \(10034, 1\);/);
+  assert.equal(contar(r.sqlCompleto, 'INSERT INTO [cliente_empresa]'), 2);
+  assert.match(r.sqlCompleto, /-- Grava também em: cliente_empresa/);
+});
+
+test('valor fixo + colunas da planilha: produto_empresa atualiza o preço em vez de duplicar', () => {
+  const r = g.gerarSqlScript([{ id: 25, nome: 'Detergente', preco: '3,49' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: { id: 'proId', nome: 'proDescricao', preco: { tipo: 'extra', tabela: 'produto_empresa', coluna: 'proVenda' } },
+    extras: { produto_empresa: { vinculo: 'proId', fixos: { empId: '1' }, sempre: true } }
+  });
+  assert.match(r.sqlCompleto, /IF EXISTS \(SELECT 1 FROM \[produto_empresa\] WHERE \[proId\] = 25 AND \[empId\] = 1\)\n {2}UPDATE \[produto_empresa\] SET \[proVenda\] = 3\.49 WHERE \[proId\] = 25 AND \[empId\] = 1;\nELSE\n {2}INSERT INTO \[produto_empresa\] \(\[proId\], \[empId\], \[proVenda\]\) VALUES \(25, 1, 3\.49\);/);
+});

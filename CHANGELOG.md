@@ -2,6 +2,11 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.2.6
+
+- Nova área "Gravar também em outras tabelas (para cada linha)": tabela, coluna de vínculo e valores fixos. Ex: `cliente_empresa`, `cliId`, `empId=1` cria o vínculo de cada cliente com a empresa, sem duplicar.
+- Com valor fixo, colunas mapeadas para a mesma tabela entram no mesmo registro e são atualizadas em vez de duplicar (ex: preço em `produto_empresa` com `empId=1`).
+
 ## 1.2.5
 
 - Formato dos números em tags e "desfazer tudo se uma linha der erro" numa caixa de marcar.

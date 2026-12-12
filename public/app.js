@@ -230,10 +230,47 @@
     mapeamentoBox.style.display = 'block';
   }
 
+  // ------- Tabelas de vínculo (um registro em outra tabela para cada linha) -------
+  function adicionarVinculo(dados = {}) {
+    const linha = document.createElement('div');
+    linha.className = 'vinculo-linha';
+    const campo = (classe, placeholder, titulo, valor) => {
+      const i = document.createElement('input');
+      i.type = 'text'; i.className = classe; i.placeholder = placeholder; i.title = titulo; i.value = valor || '';
+      return i;
+    };
+    const remover = document.createElement('button');
+    remover.type = 'button';
+    remover.textContent = '✕';
+    remover.title = 'Remover';
+    remover.addEventListener('click', () => linha.remove());
+    linha.append(
+      campo('vinculo-tabela', 'tabela (ex: cliente_empresa)', 'Tabela onde gravar um registro para cada linha', dados.tabela),
+      campo('vinculo-coluna', 'coluna do vínculo (ex: cliId)', 'Coluna dessa tabela que recebe a chave do registro principal', dados.vinculo),
+      campo('vinculo-fixos', 'valores fixos (ex: empId=1)', 'Valores iguais em toda linha, separados por ; (ex: empId=1; ativo=1)', dados.fixos),
+      remover);
+    $('vinculosContainer').appendChild(linha);
+  }
+  $('btnAddVinculo').addEventListener('click', () => adicionarVinculo());
+
+  function lerFixos(texto) {
+    const fixos = {};
+    String(texto || '').split(';').forEach(par => {
+      const i = par.indexOf('=');
+      if (i > 0) fixos[par.slice(0, i).trim()] = par.slice(i + 1).trim();
+    });
+    return fixos;
+  }
+
   // Monta o mapeamento que vai para o servidor.
   function montarMapeamento() {
     const mapeamento = {};
     const extras = {};
+    document.querySelectorAll('.vinculo-linha').forEach(l => {
+      const tabela = l.querySelector('.vinculo-tabela').value.trim();
+      const vinculo = l.querySelector('.vinculo-coluna').value.trim();
+      if (tabela || vinculo) extras[tabela] = { vinculo, fixos: lerFixos(l.querySelector('.vinculo-fixos').value), sempre: true };
+    });
     document.querySelectorAll('.select-mapeamento').forEach(s => {
       const origem = s.dataset.colunaOrigem;
       const c = configMapeamento[origem] || {};
@@ -242,7 +279,8 @@
         mapeamento[origem] = { tipo: 'busca', coluna: c.coluna, tabela: c.tabela, campoCodigo: c.campoCodigo, campoId: c.campoId, digitos: c.digitos || undefined, rotulo: origem };
       } else if (s.value === '#extra') {
         mapeamento[origem] = { tipo: 'extra', tabela: c.tabela, coluna: c.coluna };
-        if (c.tabela && c.vinculo && !extras[c.tabela]) extras[c.tabela] = { vinculo: c.vinculo };
+        const jaTem = Object.keys(extras).some(t => t.toLowerCase() === String(c.tabela || '').toLowerCase());
+        if (c.tabela && c.vinculo && !jaTem) extras[c.tabela] = { vinculo: c.vinculo };
       } else if (s.value) mapeamento[origem] = s.value;
     });
     return { mapeamento, extras };

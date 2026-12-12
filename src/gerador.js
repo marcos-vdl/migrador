@@ -611,15 +611,29 @@ function gerarSqlScript(linhas, cfg = {}) {
   const pkCitada = citar(campoPk.destino);
 
   // Tabelas extras: cada uma diz qual coluna dela guarda a chave do registro principal.
-  // multiplos: com uma coluna só, "789...;789..." vira um registro para cada valor.
+  //   fixos:  valores iguais em toda linha (ex: { empId: 1 } em cliente_empresa)
+  //   sempre: grava mesmo sem nenhuma coluna da planilha ligada (ex: vínculo com a empresa)
+  // Sem valores fixos, uma coluna só com "789...;789..." vira um registro para cada valor.
   const configExtras = {};
   for (const [t, c] of Object.entries(cfg.extras || {})) {
-    configExtras[t] = { vinculo: validarNome(c && c.vinculo, `a coluna da tabela ${t} que guarda a chave (vínculo)`), multiplos: true };
+    const nome = validarNome(t, 'o nome da outra tabela');
+    const fixos = {};
+    for (const [coluna, valor] of Object.entries((c && c.fixos) || {})) {
+      fixos[validarNome(coluna, `a coluna do valor fixo em ${nome}`)] = valor === null || valor === undefined ? null : String(valor).slice(0, 4000);
+    }
+    configExtras[nome] = {
+      vinculo: validarNome(c && c.vinculo, `a coluna da tabela ${nome} que guarda a chave (vínculo)`),
+      fixos,
+      sempre: !!(c && c.sempre),
+      multiplos: Object.keys(fixos).length === 0
+    };
   }
+  const configDe = (t) => configExtras[Object.keys(configExtras).find(k => igual(k, t))];
   const tabelasExtras = [];
   for (const e of extras) if (!tabelasExtras.some(t => igual(t, e.alvo.tabela))) tabelasExtras.push(e.alvo.tabela);
+  for (const [t, c] of Object.entries(configExtras)) if (c.sempre && !tabelasExtras.some(x => igual(x, t))) tabelasExtras.push(t);
   for (const t of tabelasExtras) {
-    if (!configExtras[t]) throw new ErroUsuario(`Informe a coluna de vínculo da tabela ${t} (a que guarda a chave do registro principal).`);
+    if (!configDe(t)) throw new ErroUsuario(`Informe a coluna de vínculo da tabela ${t} (a que guarda a chave do registro principal).`);
   }
 
   // Tipos usados para formatar os valores: no modo "criar", os que o próprio
@@ -750,7 +764,7 @@ function gerarSqlScript(linhas, cfg = {}) {
   if (modo === 'substituir') {
     // As tabelas extras ligadas a esta são limpas antes, senão a chave estrangeira barra o DELETE.
     for (const t of [...tabelasExtras].reverse()) {
-      const c = configExtras[t];
+      const c = configDe(t);
       A.push(`DELETE FROM ${citarTabela(t, banco)} WHERE ${citar(c.vinculo)} IN (SELECT ${pkCitada} FROM ${tabela});`);
     }
     A.push(`DELETE FROM ${tabela};`);
@@ -833,9 +847,10 @@ function gerarSqlScript(linhas, cfg = {}) {
 
     // Tabelas extras (ex: codBarras, produto_empresa), ligadas pela chave.
     for (const t of tabelasExtras) {
-      const c = configExtras[t];
+      const c = configDe(t);
       const vinculo = valorPk;
       if (vinculo === 'NULL') continue;
+      const fixos = Object.entries(c.fixos).map(([coluna, v]) => ({ coluna, sql: formatarValor(v, banco, null, formato).sql }));
       const campos = extras.filter(e => igual(e.alvo.tabela, t));
       const valorCampo = (e, bruto) => (e.alvo.busca
         ? valorBusca(e.alvo.busca, bruto)
@@ -852,13 +867,18 @@ function gerarSqlScript(linhas, cfg = {}) {
         conjuntos = [campos.map(e => ({ coluna: e.alvo.coluna, sql: valorCampo(e, linha[e.origem]) }))];
       }
 
+      if (!conjuntos.length && c.sempre) conjuntos = [[]];
+
       for (const conjunto of conjuntos) {
         const preenchidos = conjunto.filter(x => x.sql !== 'NULL');
-        if (!preenchidos.length) continue;
-        const todas = [{ coluna: c.vinculo, sql: vinculo }, ...preenchidos];
-        // Um valor só (ex: código de barras): insere se ainda não existir.
-        // Vários valores: um registro por chave, atualizado se já existir.
-        const nomesChave = variosValores || conjunto.length === 1 ? todas.map(x => x.coluna) : [c.vinculo];
+        if (!preenchidos.length && !c.sempre) continue;
+        const todas = [{ coluna: c.vinculo, sql: vinculo }, ...fixos, ...preenchidos];
+        // Com valores fixos (ex: empId): um registro por chave + fixos, atualizado se já existir.
+        // Sem fixos e um valor só (ex: código de barras): insere se ainda não existir.
+        // Sem fixos e vários valores: um registro por chave, atualizado se já existir.
+        const nomesChave = fixos.length
+          ? [c.vinculo, ...fixos.map(x => x.coluna)]
+          : (variosValores || conjunto.length === 1 ? todas.map(x => x.coluna) : [c.vinculo]);
         const chaves = todas.filter(x => nomesChave.some(n => igual(n, x.coluna)));
         const atualizar = preenchidos.filter(x => !nomesChave.some(n => igual(n, x.coluna)));
         partes.push(sqlGravarExtra(t, todas, chaves, atualizar, banco));
