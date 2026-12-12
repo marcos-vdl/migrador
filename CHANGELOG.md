@@ -2,6 +2,11 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.2.8
+
+- Script de consulta bem mais rápido: a busca das tabelas de vínculo para no primeiro registro sem vínculo e pula, pela contagem de linhas do banco, as tabelas menores.
+- "Gravar também em outras tabelas" fica logo abaixo do resultado colado do script de consulta.
+
 ## 1.2.7
 
 - O script de consulta (SQL Server e PostgreSQL) também encontra as tabelas de vínculo: as que apontam para a tabela de destino e em que todo registro tem uma linha (ex: `cliente_empresa`). Ao colar o resultado, elas entram sozinhas em "Gravar também em outras tabelas", com o valor fixo mais usado (ex: `empId=1`).

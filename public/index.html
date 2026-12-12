@@ -483,18 +483,6 @@
           <div class="chave-pk-hint">Usada para identificar registros existentes nos modos "Apenas Inserir" e "Substituir". Por padrão, a primeira coluna marcada.</div>
         </div>
 
-        <!-- Tabelas de vínculo: um registro em outra tabela para cada linha -->
-        <div class="chave-pk-box">
-          <label>🔗 Gravar também em outras tabelas (para cada linha)</label>
-          <div class="chave-pk-hint" id="vinculosDetectados" style="color: #006000; font-weight: bold; margin: 0 0 4px 0;"></div>
-          <div id="vinculosContainer"></div>
-          <button type="button" id="btnAddVinculo" class="btn-win98-sm">+ Adicionar tabela</button>
-          <div class="chave-pk-hint">
-            Ex: tabela <b>cliente_empresa</b>, vínculo <b>cliId</b>, valores fixos <b>empId=1</b>: cada cliente ganha o vínculo com a empresa, sem duplicar.
-            No SQL Server e no PostgreSQL, o script de consulta já encontra essas tabelas e elas entram aqui sozinhas ao colar o resultado.
-            Colunas mapeadas para "Gravar em outra tabela" com o mesmo nome de tabela entram nesse mesmo registro (ex: preço em produto_empresa).
-          </div>
-        </div>
       </div>
 
       <div class="form-group">
@@ -531,6 +519,15 @@
           <label for="estruturaColada" style="font-size: 11px;">↩️ Colar aqui o resultado (a linha "estrutura" que o script acima devolveu)</label>
           <textarea id="estruturaColada" placeholder="ex: proId:int;proCodigo:varchar;proDescricao:varchar;..." style="height: 60px;"></textarea>
           <div class="chave-pk-hint">Opcional. Quando preenchido, o script gerado usa o tipo REAL de cada coluna do banco de destino (em vez de adivinhar pela planilha) — evita erro de conversão nos modos "Apenas Inserir" e "Substituir".</div>
+        </div>
+
+        <!-- Tabelas de vínculo: o script de consulta encontra e preenche; dá para ajustar aqui -->
+        <div style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed #808080;">
+          <label style="font-size: 11px;">🔗 Gravar também em outras tabelas (para cada linha)</label>
+          <div class="chave-pk-hint" id="vinculosDetectados" style="color: #006000; font-weight: bold; margin: 0 0 4px 0;"></div>
+          <div id="vinculosContainer"></div>
+          <button type="button" id="btnAddVinculo" class="btn-win98-sm">+ Adicionar tabela</button>
+          <div class="chave-pk-hint">Preenchido sozinho ao colar o resultado acima (SQL Server e PostgreSQL). Ex: cliente_empresa · cliId · empId=1.</div>
         </div>
 
         <!-- MAPEAMENTO DE COLUNAS — só aparece quando há colunas da planilha marcadas E a estrutura colada -->

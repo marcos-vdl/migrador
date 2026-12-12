@@ -1002,6 +1002,9 @@ BEGIN
 END
 IF @tem > 0
 BEGIN
+  -- Contagem de linhas guardada pelo próprio SQL Server (instantânea): uma tabela de vínculo
+  -- tem pelo menos uma linha por registro desta, então as menores já ficam de fora.
+  DECLARE @linhasPai bigint = (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = @obj AND p.index_id IN (0, 1));
   DECLARE fks CURSOR LOCAL FAST_FORWARD FOR
     SELECT fkc.parent_object_id, pc.name, rc.name
     FROM sys.foreign_keys fk
@@ -1009,7 +1012,8 @@ BEGIN
     JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
     JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
     WHERE fk.referenced_object_id = @obj AND fk.parent_object_id <> @obj
-      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1);
+      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1)
+      AND (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = fkc.parent_object_id AND p.index_id IN (0, 1)) >= @linhasPai;
   OPEN fks;
   FETCH NEXT FROM fks INTO @filha, @colFilha, @colPai;
   WHILE @@FETCH_STATUS = 0
@@ -1020,8 +1024,9 @@ BEGIN
                      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns f WHERE f.parent_object_id = @filha AND f.parent_column_id = c.column_id))
        AND (SELECT COUNT(*) FROM sys.columns c WHERE ${obrigatoria('c')}) <= 3
     BEGIN
-      SET @sql = N'SELECT @n = COUNT(*) FROM ' + @nomePai + N' p WHERE NOT EXISTS (SELECT 1 FROM ' + @nomeFilha
-        + N' f WHERE f.' + QUOTENAME(@colFilha) + N' = p.' + QUOTENAME(@colPai) + N')';
+      -- Para no primeiro registro sem vínculo (rápido para tabelas como venda).
+      SET @sql = N'SELECT @n = CASE WHEN EXISTS (SELECT 1 FROM ' + @nomePai + N' p WHERE NOT EXISTS (SELECT 1 FROM ' + @nomeFilha
+        + N' f WHERE f.' + QUOTENAME(@colFilha) + N' = p.' + QUOTENAME(@colPai) + N')) THEN 1 ELSE 0 END';
       EXEC sp_executesql @sql, N'@n int OUTPUT', @faltam OUTPUT;
       IF @faltam = 0
       BEGIN
@@ -1083,13 +1088,16 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   JOIN pg_attribute r ON r.attrelid = con.confrelid AND r.attnum = con.confkey[1]
   WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
     AND con.confrelid = to_regclass(${regclass}) AND con.conrelid <> con.confrelid
+    -- estimativa de linhas guardada pelo PostgreSQL: tabela bem menor que esta não é de vínculo
+    AND (c.reltuples <= 0 OR (SELECT t.reltuples FROM pg_class t WHERE t.oid = con.confrelid) <= 0
+         OR c.reltuples >= (SELECT t.reltuples FROM pg_class t WHERE t.oid = con.confrelid) * 0.9)
     AND NOT EXISTS (SELECT 1 FROM pg_attribute o WHERE ${obrigatoria('o')}
           AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = con.conrelid AND k.contype = 'f' AND o.attnum = ANY (k.conkey)))
     AND (SELECT count(*) FROM pg_attribute o WHERE ${obrigatoria('o')}) <= 3
     AND (xpath('/row/n/text()', query_to_xml(
           format('SELECT count(*) AS n FROM (SELECT 1 FROM %s LIMIT 1) x', con.confrelid::regclass), false, true, '')))[1]::text::int > 0
     AND (xpath('/row/n/text()', query_to_xml(
-          format('SELECT count(*) AS n FROM %s p WHERE NOT EXISTS (SELECT 1 FROM %s f WHERE f.%I = p.%I)',
+          format('SELECT count(*) AS n FROM (SELECT 1 FROM %s p WHERE NOT EXISTS (SELECT 1 FROM %s f WHERE f.%I = p.%I) LIMIT 1) x',
                  con.confrelid::regclass, con.conrelid::regclass, a.attname, r.attname), false, true, '')))[1]::text::int = 0
 ), '') AS estrutura;`;
 }

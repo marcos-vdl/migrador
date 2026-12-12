@@ -143,7 +143,8 @@ test('resultado do script de consulta com tabelas de vínculo: colunas e víncul
 test('script de consulta do SQL Server também procura as tabelas de vínculo', () => {
   const ss = g.scriptConsultaEstrutura('dbo.cliente', 'sqlserver');
   assert.match(ss, /sys\.foreign_keys/);
-  assert.match(ss, /WHERE NOT EXISTS \(SELECT 1 FROM ' \+ @nomeFilha/); // todo registro precisa ter vínculo
+  assert.match(ss, /CASE WHEN EXISTS \(SELECT 1 FROM ' \+ @nomePai \+ N' p WHERE NOT EXISTS/); // para no primeiro sem vínculo
+  assert.match(ss, /sys\.partitions/); // pula pela contagem de linhas as tabelas menores
   assert.match(ss, /SELECT @estrutura \+ @vinculos AS estrutura;$/);
   assert.ok(!ss.includes('STRING_AGG'));
 });
