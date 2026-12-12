@@ -87,10 +87,49 @@
   function colunasDestinoColadas() {
     const texto = estruturaColada.value || '';
     return texto.trim().split(';')
-      .filter(par => !par.trim().startsWith('@')) // tabelas de vínculo, não são colunas
+      .filter(par => !/^[@#&]/.test(par.trim())) // vínculos, chaves e tabelas filhas: não são colunas
       .map(par => { const i = par.indexOf(':'); return (i === -1 ? par : par.slice(0, i)).trim(); })
       .filter(Boolean);
   }
+
+  // Tabelas de vínculo do resultado colado: "@schema.tabela:vinculo:fixo=valor,...:col/tipo|col/tipo".
+  const lerColunasTipos = (texto) => {
+    const tipos = {};
+    (texto || '').split('|').forEach(par => { const i = par.indexOf('/'); if (i > 0) tipos[par.slice(0, i).trim()] = par.slice(i + 1).trim(); });
+    return tipos;
+  };
+  function vinculosColados() {
+    return (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('@')).map(item => {
+      const [tabela = '', vinculo = '', fixos = '', colunas = ''] = item.slice(1).split(':');
+      const tipos = lerColunasTipos(colunas);
+      return { tabela: tabela.trim(), vinculo: vinculo.trim(), fixos: fixos.split(',').filter(Boolean), colunas: Object.keys(tipos), tipos };
+    }).filter(v => v.tabela && v.vinculo);
+  }
+
+  // Tabelas filhas pequenas (ex: codBarras): "&schema.tabela:colunaVinculo:col/tipo|col/tipo".
+  // As de vínculo (ex: cliente_empresa) ficam de fora: já aparecem como vínculo.
+  function filhasColadas() {
+    const vinculos = vinculosColados().map(v => v.tabela.toLowerCase());
+    return (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('&')).map(item => {
+      const [tabela = '', vinculo = '', colunas = ''] = item.slice(1).split(':');
+      const tipos = lerColunasTipos(colunas);
+      return { tabela: tabela.trim(), vinculo: vinculo.trim(), colunas: Object.keys(tipos), tipos };
+    }).filter(f => f.tabela && f.vinculo && !vinculos.includes(f.tabela.toLowerCase()));
+  }
+
+  // Chaves estrangeiras com coluna de código: "#coluna:schema.tabela:colunaId:colunaCodigo:digitos".
+  // Ex: proCestId -> proCEST (cesId, pelo código cesCodigo, 7 dígitos).
+  function chavesColadas() {
+    const mapa = {};
+    (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('#')).forEach(item => {
+      const [coluna, tabela, campoId, campoCodigo, digitos] = item.slice(1).split(':');
+      if (coluna && tabela && campoId && campoCodigo) {
+        mapa[coluna.trim().toLowerCase()] = { tabela: tabela.trim(), campoId: campoId.trim(), campoCodigo: campoCodigo.trim(), digitos: (digitos || '').trim() };
+      }
+    });
+    return mapa;
+  }
+  const nomeCurto = (tabela) => tabela.split('.').pop();
 
   // Nome parecido: ignora maiúsculas, acentos, símbolos e o prefixo comum da tabela
   // (Fone -> cliFone, cliRgInscr -> cliRgInsc, cliFatCidadeCodIBGE -> cliFatCidCodIBGE).
@@ -113,18 +152,28 @@
     const [melhor, qtd] = Object.entries(contagem).sort((x, y) => y[1] - x[1])[0] || [];
     return qtd && qtd >= nomes.length * 0.4 ? melhor : '';
   }
-  function sugerirDestino(origem, destinos, prefixo) {
+  // Coluna desativada pelo sistema (ex: zzz_proVenda, preco_old): só é sugerida se o nome for idêntico.
+  const desativada = (nome) => /^(zzz|old_|xxx)/i.test(nome) || /_old$/i.test(nome);
+
+  // candidatos: [{ valor, nomes: [...], bonus }] na ordem de preferência.
+  function sugerirDestino(origem, candidatos, prefixo) {
     const alvo = normalizar(origem);
-    const semPrefixo = prefixo && alvo.startsWith(prefixo) ? alvo.slice(prefixo.length) : alvo;
-    const igual = destinos.find(d => normalizar(d) === alvo);
-    if (igual) return { destino: igual, parecido: false };
-    const tira = (d) => { const n = normalizar(d); return prefixo && n.startsWith(prefixo) ? n.slice(prefixo.length) : n; };
-    const semPref = destinos.find(d => tira(d) === semPrefixo);
-    if (semPref) return { destino: semPref, parecido: true };
+    const tira = (n) => { const x = normalizar(n); return prefixo && x.startsWith(prefixo) ? x.slice(prefixo.length) : x; };
+    const semPrefixo = tira(origem);
+    // 1. Nome igual
+    const igual = candidatos.find(c => c.nomes.some(n => normalizar(n) === alvo));
+    if (igual) return { destino: igual.valor, parecido: false };
+    const ativos = candidatos.filter(c => !desativada(c.nomes[0]) && !c.soExato);
+    // 2. Igual sem o prefixo da tabela (Fone -> cliFone, CEST -> proCestId)
+    const semPref = ativos.find(c => c.nomes.some(n => tira(n) === semPrefixo));
+    if (semPref) return { destino: semPref.valor, parecido: true };
+    // 3. Nome parecido
     let melhor = null;
-    for (const d of destinos) {
-      const nota = Math.max(semelhanca(origem, d), semelhanca(semPrefixo, tira(d)));
-      if (nota >= 0.72 && (!melhor || nota > melhor.nota)) melhor = { nota, destino: d };
+    for (const c of ativos) {
+      for (const n of c.nomes) {
+        const nota = Math.max(semelhanca(origem, n), semelhanca(semPrefixo, tira(n))) + (c.bonus || 0);
+        if (nota >= 0.72 && (!melhor || nota > melhor.nota)) melhor = { nota, destino: c.valor };
+      }
     }
     return melhor ? { destino: melhor.destino, parecido: true } : null;
   }
@@ -233,6 +282,15 @@
     const antigo = linha.querySelector('.mapeamento-extra');
     if (antigo) antigo.remove();
     const valor = select.dataset.valor;
+    const fk = valor && !valor.startsWith('#') ? chavesColadas()[valor.toLowerCase()] : null;
+    if (fk) {
+      const nota = document.createElement('div');
+      nota.className = 'mapeamento-extra mapeamento-nota';
+      nota.textContent = `🔎 ${valor} guarda o ID de ${nomeCurto(fk.tabela)}: o valor da planilha é procurado em ${fk.campoCodigo}`
+        + (fk.digitos ? ` (${fk.digitos} dígitos)` : '') + '. Se não achar, grava vazio e o banco avisa a linha.';
+      linha.appendChild(nota);
+      return;
+    }
     if (valor !== '#busca' && valor !== '#extra') return;
     const caixa = document.createElement('div');
     caixa.className = 'mapeamento-extra';
@@ -269,6 +327,37 @@
     limpar(lista);
     destinos.forEach(d => lista.appendChild(new Option(d, d)));
     const prefixo = prefixoComum(destinos);
+    const chaves = chavesColadas();
+    const vinculos = vinculosColados();
+    // Opções das tabelas de vínculo (ex: produto_empresa -> proVenda), menos o vínculo e os valores fixos.
+    const opcoesVinculo = [];
+    vinculos.forEach(v => {
+      const fixos = v.fixos.map(f => f.split('=')[0].trim().toLowerCase());
+      v.colunas.filter(c => c.toLowerCase() !== v.vinculo.toLowerCase() && !fixos.includes(c.toLowerCase()))
+        .forEach(c => opcoesVinculo.push({ texto: `${nomeCurto(v.tabela)} → ${c}`, valor: `#extra:${v.tabela}:${c}`, coluna: c }));
+    });
+    // Opções das tabelas filhas (ex: codBarras -> cdbCodigo). A coluna principal delas (1ª de texto)
+    // também responde pelo nome da tabela: "cod_barras" na planilha acha codBarras -> cdbCodigo.
+    const opcoesFilha = [];
+    filhasColadas().forEach(f => {
+      const principal = f.colunas.find(c => /char|text/i.test(f.tipos[c] || ''));
+      f.colunas.forEach(c => opcoesFilha.push({
+        texto: `${nomeCurto(f.tabela)} → ${c}  (vários por registro)`, valor: `#extra:${f.tabela}:${c}`,
+        nomes: c === principal ? [c, nomeCurto(f.tabela)] : [c]
+      }));
+    });
+    const textoColuna = (d) => {
+      const fk = chaves[d.toLowerCase()];
+      return fk ? `${d}  (🔎 busca pelo código em ${nomeCurto(fk.tabela)})` : d;
+    };
+    const candidatos = [
+      ...destinos.map(d => {
+        const fk = chaves[d.toLowerCase()];
+        return { valor: d, nomes: [d, ...(fk ? [d.replace(/_?id$/i, ''), fk.campoCodigo] : [])] };
+      }),
+      ...opcoesVinculo.map(o => ({ valor: o.valor, nomes: [o.coluna], bonus: 0.04 })),
+      ...opcoesFilha.map(o => ({ valor: o.valor, nomes: o.nomes, soExato: true }))
+    ];
     marcadas.forEach(origem => {
       const linha = document.createElement('div');
       linha.style.cssText = 'display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px; margin-bottom:6px; font-size:11px;';
@@ -279,7 +368,9 @@
       seta.textContent = '→';
       const opcoes = [
         { texto: `(mesmo nome: ${origem})`, valor: '', especial: true },
-        ...destinos.map(d => ({ texto: d, valor: d })),
+        ...destinos.map(d => ({ texto: textoColuna(d), valor: d })),
+        ...opcoesVinculo.map(o => ({ texto: o.texto, valor: o.valor })),
+        ...opcoesFilha.map(o => ({ texto: o.texto, valor: o.valor })),
         { texto: '🔎 Buscar o ID em outra tabela…', valor: '#busca', especial: true },
         { texto: '➕ Gravar em outra tabela…', valor: '#extra', especial: true },
         { texto: '🚫 Não levar esta coluna', valor: '#ignorar', especial: true }
@@ -289,7 +380,7 @@
         inicial = escolhidos[origem];
       } else {
         sugeridosParecidos.delete(origem);
-        const s = sugerirDestino(origem, destinos, prefixo);
+        const s = sugerirDestino(origem, candidatos, prefixo);
         if (s) {
           inicial = s.destino;
           if (s.parecido) sugeridosParecidos.add(origem);
@@ -361,7 +452,7 @@
       achadas.push(tabela.trim());
       const jaTem = [...document.querySelectorAll('.vinculo-tabela')].some(i => i.value.trim().toLowerCase() === tabela.trim().toLowerCase());
       if (jaTem) return;
-      adicionarVinculo({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos: resto.join(':').split(',').filter(Boolean).join('; '), auto: true });
+      adicionarVinculo({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos: (resto[0] || '').split(',').filter(Boolean).join('; '), auto: true });
     });
     $('vinculosDetectados').textContent = achadas.length
       ? `✔ O script de consulta encontrou: ${achadas.join(', ')}. Confira os valores fixos.`
@@ -381,6 +472,9 @@
   function montarMapeamento() {
     const mapeamento = {};
     const extras = {};
+    const chaves = chavesColadas();
+    const vinculos = vinculosColados();
+    const filhas = filhasColadas();
     document.querySelectorAll('.vinculo-linha').forEach(l => {
       const tabela = l.querySelector('.vinculo-tabela').value.trim();
       const vinculo = l.querySelector('.vinculo-coluna').value.trim();
@@ -390,7 +484,20 @@
       const s = { value: el.dataset.valor || '' };
       const origem = el.dataset.colunaOrigem;
       const c = configMapeamento[origem] || {};
-      if (s.value === '#ignorar') mapeamento[origem] = false;
+      const fk = s.value && !s.value.startsWith('#') ? chaves[s.value.toLowerCase()] : null;
+      if (s.value.startsWith('#extra:')) {
+        const [, tabela, coluna] = s.value.split(':');
+        mapeamento[origem] = { tipo: 'extra', tabela, coluna };
+        const v = vinculos.find(x => x.tabela.toLowerCase() === tabela.toLowerCase());
+        const f = filhas.find(x => x.tabela.toLowerCase() === tabela.toLowerCase());
+        const chave = Object.keys(extras).find(t => t.toLowerCase() === tabela.toLowerCase());
+        if (chave) extras[chave].tipos = extras[chave].tipos || (v || f || {}).tipos;
+        else if (v) extras[tabela] = { vinculo: v.vinculo, fixos: lerFixos(v.fixos.join(';')), tipos: v.tipos };
+        else if (f) extras[tabela] = { vinculo: f.vinculo, tipos: f.tipos };
+      } else if (fk) {
+        mapeamento[origem] = { tipo: 'busca', coluna: s.value, tabela: fk.tabela, campoCodigo: fk.campoCodigo, campoId: fk.campoId,
+          digitos: fk.digitos || undefined, ordem: [[fk.campoId, 'asc']], rotulo: origem };
+      } else if (s.value === '#ignorar') mapeamento[origem] = false;
       else if (s.value === '#busca') {
         mapeamento[origem] = { tipo: 'busca', coluna: c.coluna, tabela: c.tabela, campoCodigo: c.campoCodigo, campoId: c.campoId, digitos: c.digitos || undefined, rotulo: origem };
       } else if (s.value === '#extra') {

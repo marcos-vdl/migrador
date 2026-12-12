@@ -634,9 +634,12 @@ function gerarSqlScript(linhas, cfg = {}) {
     for (const [coluna, valor] of Object.entries((c && c.fixos) || {})) {
       fixos[validarNome(coluna, `a coluna do valor fixo em ${nome}`)] = valor === null || valor === undefined ? null : String(valor).slice(0, 4000);
     }
+    const tipos = {};
+    for (const [coluna, tipo] of Object.entries((c && c.tipos) || {})) tipos[String(coluna).toLowerCase()] = String(tipo).slice(0, 60);
     configExtras[nome] = {
       vinculo: validarNome(c && c.vinculo, `a coluna da tabela ${nome} que guarda a chave (vínculo)`),
       fixos,
+      tipos,
       sempre: !!(c && c.sempre),
       multiplos: Object.keys(fixos).length === 0
     };
@@ -863,11 +866,11 @@ function gerarSqlScript(linhas, cfg = {}) {
       const c = configDe(t);
       const vinculo = valorPk;
       if (vinculo === 'NULL') continue;
-      const fixos = Object.entries(c.fixos).map(([coluna, v]) => ({ coluna, sql: formatarValor(v, banco, null, formato).sql }));
+      const fixos = Object.entries(c.fixos).map(([coluna, v]) => ({ coluna, sql: formatarValor(v, banco, c.tipos[coluna.toLowerCase()] || null, formato).sql }));
       const campos = extras.filter(e => igual(e.alvo.tabela, t));
       const valorCampo = (e, bruto) => (e.alvo.busca
         ? valorBusca(e.alvo.busca, bruto)
-        : formatar(bruto, e.alvo, pareceCodigoLongo(bruto) ? 'varchar' : null, e.origem, numLinha));
+        : formatar(bruto, e.alvo, c.tipos[e.alvo.coluna.toLowerCase()] || (pareceCodigoLongo(bruto) ? 'varchar' : null), e.origem, numLinha));
 
       // Vários valores numa célula (ex: dois códigos de barras "789...;789...") viram várias linhas.
       const variosValores = c.multiplos && campos.length === 1 && !campos[0].alvo.busca;
@@ -993,19 +996,21 @@ function scriptConsultaEstrutura(nomeTabela, banco) {
     // não calculadas e não rowversion.
     const obrigatoria = (c) => `${c}.object_id = @filha AND ${c}.is_nullable = 0 AND ${c}.is_identity = 0 AND ${c}.is_computed = 0
            AND ${c}.default_object_id = 0 AND ${c}.system_type_id <> 189 AND ${c}.name <> @colFilha`;
+    // Tipo com tamanho: varchar(20), nvarchar(max), decimal(18,5)...
+    const tipoComTamanho = (c, t) => `${t}.name
+    + CASE
+        WHEN ${t}.name IN ('varchar', 'char', 'varbinary', 'binary')
+          THEN '(' + CASE WHEN ${c}.max_length = -1 THEN 'max' ELSE CAST(${c}.max_length AS varchar(10)) END + ')'
+        WHEN ${t}.name IN ('nvarchar', 'nchar')
+          THEN '(' + CASE WHEN ${c}.max_length = -1 THEN 'max' ELSE CAST(${c}.max_length / 2 AS varchar(10)) END + ')'
+        WHEN ${t}.name IN ('decimal', 'numeric')
+          THEN '(' + CAST(${c}.precision AS varchar(10)) + ',' + CAST(${c}.scale AS varchar(10)) + ')'
+        ELSE ''
+      END`;
     return `SET NOCOUNT ON;
 DECLARE @obj int = OBJECT_ID(${completa});
 DECLARE @estrutura nvarchar(max) = STUFF((
-  SELECT ';' + c.name + ':' + t.name
-    + CASE
-        WHEN t.name IN ('varchar', 'char', 'varbinary', 'binary')
-          THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(10)) END + ')'
-        WHEN t.name IN ('nvarchar', 'nchar')
-          THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS varchar(10)) END + ')'
-        WHEN t.name IN ('decimal', 'numeric')
-          THEN '(' + CAST(c.precision AS varchar(10)) + ',' + CAST(c.scale AS varchar(10)) + ')'
-        ELSE ''
-      END
+  SELECT ';' + c.name + ':' + ${tipoComTamanho('c', 't')}
   FROM sys.columns c
   JOIN sys.types t ON c.user_type_id = t.user_type_id
   WHERE c.object_id = @obj
@@ -1016,7 +1021,7 @@ DECLARE @estrutura nvarchar(max) = STUFF((
 -- TODO registro desta tem uma linha nelas. Saem no fim como @tabela:coluna:fixo=valor.
 DECLARE @vinculos nvarchar(max) = N'', @tem int = 0, @filha int, @colFilha sysname, @colPai sysname,
         @nomePai nvarchar(600), @nomeFilha nvarchar(600), @sql nvarchar(max), @faltam int,
-        @fixos nvarchar(max), @col sysname, @valor nvarchar(4000);
+        @fixos nvarchar(max), @col sysname, @valor nvarchar(4000), @colunasFilha nvarchar(max);
 SET @nomePai = QUOTENAME(OBJECT_SCHEMA_NAME(@obj)) + N'.' + QUOTENAME(OBJECT_NAME(@obj));
 IF @obj IS NOT NULL
 BEGIN
@@ -1069,7 +1074,15 @@ BEGIN
         END
         CLOSE obrig;
         DEALLOCATE obrig;
-        SET @vinculos = @vinculos + N';@' + OBJECT_SCHEMA_NAME(@filha) + N'.' + OBJECT_NAME(@filha) + N':' + @colFilha + N':' + @fixos;
+        -- Colunas da tabela de vínculo, para o mapeamento oferecer (ex: produto_empresa -> proVenda).
+        SET @colunasFilha = STUFF((
+          SELECT '|' + c.name + '/' + ${tipoComTamanho('c', 't')}
+          FROM sys.columns c JOIN sys.types t ON c.user_type_id = t.user_type_id
+          WHERE c.object_id = @filha AND c.is_identity = 0 AND c.is_computed = 0 AND c.name <> @colFilha AND c.system_type_id <> 189
+          ORDER BY c.column_id
+          FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '');
+        SET @vinculos = @vinculos + N';@' + OBJECT_SCHEMA_NAME(@filha) + N'.' + OBJECT_NAME(@filha) + N':' + @colFilha + N':' + @fixos
+          + N':' + ISNULL(@colunasFilha, N'');
       END
     END
     FETCH NEXT FROM fks INTO @filha, @colFilha, @colPai;
@@ -1077,7 +1090,66 @@ BEGIN
   CLOSE fks;
   DEALLOCATE fks;
 END
-SELECT @estrutura + @vinculos AS estrutura;`;
+
+-- Chaves estrangeiras desta tabela (ex: proCestId -> proCEST.cesId). Quando a tabela de lá tem uma
+-- coluna de código (nome com "cod"), o Migrador busca o ID pelo código da planilha.
+-- Saem como #coluna:tabela:colunaId:colunaCodigo:digitos (digitos: todos os códigos numéricos e do mesmo tamanho).
+DECLARE @chaves nvarchar(max) = N'', @fkCol sysname, @refObj int, @refId sysname, @refCod sysname, @digitos int, @nomeRef nvarchar(600);
+IF @obj IS NOT NULL
+BEGIN
+  DECLARE fkp CURSOR LOCAL FAST_FORWARD FOR
+    SELECT pc.name, fkc.referenced_object_id, rc.name,
+      (SELECT TOP 1 c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
+       WHERE c.object_id = fkc.referenced_object_id AND c.column_id <> rc.column_id
+         AND t.name IN ('varchar', 'nvarchar', 'char', 'nchar') AND LOWER(c.name) LIKE '%cod%'
+       ORDER BY c.column_id)
+    FROM sys.foreign_keys fk
+    JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+    JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+    JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+    WHERE fk.parent_object_id = @obj AND fk.referenced_object_id <> @obj
+      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1);
+  OPEN fkp;
+  FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId, @refCod;
+  WHILE @@FETCH_STATUS = 0
+  BEGIN
+    IF @refCod IS NOT NULL
+    BEGIN
+      SET @nomeRef = QUOTENAME(OBJECT_SCHEMA_NAME(@refObj)) + N'.' + QUOTENAME(OBJECT_NAME(@refObj));
+      SET @digitos = NULL;
+      SET @sql = N'SELECT @d = CASE WHEN MIN(LEN(' + QUOTENAME(@refCod) + N')) = MAX(LEN(' + QUOTENAME(@refCod) + N'))'
+        + N' AND SUM(CASE WHEN ' + QUOTENAME(@refCod) + N' LIKE ''%[^0-9]%'' THEN 1 ELSE 0 END) = 0'
+        + N' THEN MAX(LEN(' + QUOTENAME(@refCod) + N')) END FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@refCod) + N' <> ''''';
+      EXEC sp_executesql @sql, N'@d int OUTPUT', @digitos OUTPUT;
+      SET @chaves = @chaves + N';#' + @fkCol + N':' + OBJECT_SCHEMA_NAME(@refObj) + N'.' + OBJECT_NAME(@refObj)
+        + N':' + @refId + N':' + @refCod + N':' + ISNULL(CAST(@digitos AS nvarchar(10)), N'');
+    END
+    FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId, @refCod;
+  END
+  CLOSE fkp;
+  DEALLOCATE fkp;
+END
+
+-- Tabelas filhas pequenas (até 12 colunas) que apontam para esta, ex: codBarras. O mapeamento oferece
+-- as colunas delas ("Gravar em outra tabela"). Saem como &tabela:colunaVinculo:col/tipo|col/tipo.
+DECLARE @filhas nvarchar(max) = (
+  SELECT ';&' + OBJECT_SCHEMA_NAME(fkc.parent_object_id) + '.' + OBJECT_NAME(fkc.parent_object_id) + ':' + pc.name + ':'
+    + ISNULL(STUFF((
+        SELECT '|' + c.name + '/' + ${tipoComTamanho('c', 't')}
+        FROM sys.columns c JOIN sys.types t ON c.user_type_id = t.user_type_id
+        WHERE c.object_id = fkc.parent_object_id AND c.is_identity = 0 AND c.is_computed = 0
+          AND c.column_id <> pc.column_id AND c.system_type_id <> 189
+        ORDER BY c.column_id
+        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, ''), '')
+  FROM sys.foreign_keys fk
+  JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+  JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+  WHERE fk.referenced_object_id = @obj AND fk.parent_object_id <> @obj
+    AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1)
+    AND (SELECT COUNT(*) FROM sys.columns x WHERE x.object_id = fkc.parent_object_id) <= 12
+  ORDER BY OBJECT_NAME(fkc.parent_object_id)
+  FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)');
+SELECT @estrutura + @vinculos + @chaves + ISNULL(@filhas, N'') AS estrutura;`;
   }
   if (banco === 'mysql') {
     return `SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ';') AS estrutura
@@ -1106,6 +1178,12 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
         format('SELECT %I::text AS v FROM %s GROUP BY 1 ORDER BY count(*) DESC LIMIT 1', o.attname, con.conrelid::regclass),
         false, true, '')))[1]::text, ''), ',' ORDER BY o.attnum)
       FROM pg_attribute o WHERE ${obrigatoria('o')}
+    ), '') || ':' || COALESCE((
+      -- colunas da tabela de vínculo, para o mapeamento oferecer (ex: produto_empresa -> proVenda)
+      SELECT string_agg(o.attname || '/' || format_type(o.atttypid, o.atttypmod), '|' ORDER BY o.attnum)
+      FROM pg_attribute o WHERE o.attrelid = con.conrelid AND o.attnum > 0 AND NOT o.attisdropped
+        AND o.attidentity = '' AND o.attgenerated = '' AND o.attnum <> con.conkey[1]
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint pk WHERE pk.conrelid = con.conrelid AND pk.contype = 'p' AND o.attnum = ANY (pk.conkey))
     ), ''), '')
   FROM pg_constraint con
   JOIN pg_class c ON c.oid = con.conrelid
@@ -1125,26 +1203,81 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
     AND (xpath('/row/n/text()', query_to_xml(
           format('SELECT count(*) AS n FROM (SELECT 1 FROM %s p WHERE NOT EXISTS (SELECT 1 FROM %s f WHERE f.%I = p.%I) LIMIT 1) x',
                  con.confrelid::regclass, con.conrelid::regclass, a.attname, r.attname), false, true, '')))[1]::text::int = 0
+), '') || COALESCE((
+  -- Chaves estrangeiras desta tabela (ex: cest_id -> cest.id) com coluna de código (nome com "cod") na
+  -- tabela de lá: o Migrador busca o ID pelo código. Saem como #coluna:tabela:colunaId:colunaCodigo:digitos.
+  SELECT string_agg(';#' || a.attname || ':' || n.nspname || '.' || c.relname || ':' || r.attname || ':' || k.attname || ':' || COALESCE((xpath('/row/d/text()', query_to_xml(
+      format('SELECT CASE WHEN min(length(%1$I)) = max(length(%1$I)) AND bool_and(%1$I ~ ''^[0-9]+$'') THEN max(length(%1$I)) END AS d FROM %2$s WHERE %1$I <> ''''',
+             k.attname, con.confrelid::regclass), false, true, '')))[1]::text, ''), '')
+  FROM pg_constraint con
+  JOIN pg_class c ON c.oid = con.confrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+  JOIN pg_attribute r ON r.attrelid = con.confrelid AND r.attnum = con.confkey[1]
+  JOIN LATERAL (
+    SELECT x.attname FROM pg_attribute x
+    WHERE x.attrelid = con.confrelid AND x.attnum > 0 AND NOT x.attisdropped AND x.attnum <> r.attnum
+      AND x.atttypid IN ('varchar'::regtype, 'bpchar'::regtype, 'text'::regtype) AND x.attname ILIKE '%cod%'
+    ORDER BY x.attnum LIMIT 1
+  ) k ON true
+  WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+    AND con.conrelid = to_regclass(${regclass}) AND con.confrelid <> con.conrelid
+), '') || COALESCE((
+  -- Tabelas filhas pequenas (até 12 colunas) que apontam para esta, ex: codigo_barras.
+  -- Saem como &tabela:colunaVinculo:col/tipo|col/tipo.
+  SELECT string_agg(';&' || n.nspname || '.' || c.relname || ':' || a.attname || ':' || COALESCE((
+      SELECT string_agg(o.attname || '/' || format_type(o.atttypid, o.atttypmod), '|' ORDER BY o.attnum)
+      FROM pg_attribute o WHERE o.attrelid = con.conrelid AND o.attnum > 0 AND NOT o.attisdropped
+        AND o.attidentity = '' AND o.attgenerated = '' AND o.attnum <> con.conkey[1]
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint pk WHERE pk.conrelid = con.conrelid AND pk.contype = 'p' AND o.attnum = ANY (pk.conkey))
+    ), ''), '' ORDER BY c.relname)
+  FROM pg_constraint con
+  JOIN pg_class c ON c.oid = con.conrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+  WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
+    AND con.confrelid = to_regclass(${regclass}) AND con.conrelid <> con.confrelid
+    AND (SELECT count(*) FROM pg_attribute x WHERE x.attrelid = con.conrelid AND x.attnum > 0 AND NOT x.attisdropped) <= 12
 ), '') AS estrutura;`;
 }
 
-// Tabelas de vínculo que o script de consulta encontrou: ";@schema.tabela:coluna:fixo=valor,fixo2=valor".
+// Tabelas de vínculo que o script de consulta encontrou:
+//   ";@schema.tabela:coluna:fixo=valor,fixo2=valor:col/tipo|col2/tipo"
 function lerVinculosColados(texto) {
   const lista = [];
   if (!texto || typeof texto !== 'string') return lista;
   texto.trim().split(';').forEach(item => {
     const s = item.trim();
     if (!s.startsWith('@')) return;
-    const [tabela, vinculo, ...resto] = s.slice(1).split(':');
+    const [tabela, vinculo, textoFixos = '', textoColunas = ''] = s.slice(1).split(':');
     if (!tabela || !vinculo) return;
     const fixos = {};
-    resto.join(':').split(',').forEach(par => {
+    textoFixos.split(',').forEach(par => {
       const i = par.indexOf('=');
       if (i > 0) fixos[par.slice(0, i).trim()] = par.slice(i + 1).trim();
     });
-    lista.push({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos });
+    const colunas = {};
+    textoColunas.split('|').forEach(par => {
+      const i = par.indexOf('/');
+      if (i > 0) colunas[par.slice(0, i).trim()] = par.slice(i + 1).trim();
+    });
+    lista.push({ tabela: tabela.trim(), vinculo: vinculo.trim(), fixos, colunas });
   });
   return lista;
+}
+
+// Chaves estrangeiras com coluna de código: ";#coluna:schema.tabela:colunaId:colunaCodigo:digitos".
+function lerChavesColadas(texto) {
+  const mapa = {};
+  if (!texto || typeof texto !== 'string') return mapa;
+  texto.trim().split(';').forEach(item => {
+    const s = item.trim();
+    if (!s.startsWith('#')) return;
+    const [coluna, tabela, campoId, campoCodigo, digitos] = s.slice(1).split(':');
+    if (!coluna || !tabela || !campoId || !campoCodigo) return;
+    mapa[coluna.trim()] = { tabela: tabela.trim(), campoId: campoId.trim(), campoCodigo: campoCodigo.trim(), digitos: digitos ? Number(digitos) : null };
+  });
+  return mapa;
 }
 
 // Lê a linha "coluna:tipo;coluna:tipo" que o script de consulta devolve.
@@ -1152,7 +1285,7 @@ function lerEstruturaColada(texto) {
   const mapa = {};
   if (!texto || typeof texto !== 'string') return mapa;
   texto.trim().split(';').forEach(par => {
-    if (par.trim().startsWith('@')) return; // tabela de vínculo, não é coluna
+    if (/^[@#&]/.test(par.trim())) return; // vínculo, chave estrangeira ou tabela filha: não é coluna
     const idx = par.indexOf(':');
     if (idx === -1) return;
     const coluna = par.slice(0, idx).trim();
@@ -1168,5 +1301,5 @@ module.exports = {
   lerNumeroTexto, numeroParaTexto, lerDataTexto, dataDoSerialExcel, lerBooleano,
   categoriaDoTipo, formatarValor, inferirTipoColuna, normalizarModo,
   transformarValor, codigoBusca, resolverAlvos,
-  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerVinculosColados
+  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerVinculosColados, lerChavesColadas
 };

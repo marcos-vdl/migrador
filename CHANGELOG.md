@@ -2,6 +2,12 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.3.0
+
+- O script de consulta (SQL Server e PostgreSQL) também traz as chaves estrangeiras da tabela. Ligar uma coluna a uma delas (ex: CEST → `proCestId`) já busca o ID pelo código na outra tabela (`proCEST.cesCodigo`, completando os zeros), sem configurar nada. Antes, o código ia direto e dava erro de chave estrangeira.
+- O mapeamento oferece as colunas das tabelas de vínculo (ex: `produto_empresa → proVenda`) e das tabelas filhas pequenas (ex: `codBarras → cdbCodigo`). A sugestão automática prefere essas às colunas desativadas (`zzz_...`).
+- Os valores gravados nessas tabelas usam o tipo real da coluna (ex: código "0" vai como texto).
+
 ## 1.2.9
 
 - Texto maior que a coluna (ex: `varchar(1)`) é cortado com aviso, em vez de o banco recusar o script inteiro ("dados seriam truncados"). O script de consulta agora traz o tamanho das colunas.

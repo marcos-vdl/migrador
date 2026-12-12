@@ -135,9 +135,12 @@ test('valor fixo + colunas da planilha: produto_empresa atualiza o preço em vez
 });
 
 test('resultado do script de consulta com tabelas de vínculo: colunas e vínculos lidos separados', () => {
-  const texto = 'cliId:int;cliNome:varchar;@dbo.cliente_empresa:cliId:empId=1,tipo=2';
+  const texto = 'cliId:int;cliNome:varchar;@dbo.cliente_empresa:cliId:empId=1,tipo=2:empId/int|cliLimite/decimal(18,5);#cliCidadeId:dbo.cidade:cidId:cidCodigoIbge:7';
   assert.deepEqual(g.lerEstruturaColada(texto), { cliId: 'int', cliNome: 'varchar' });
-  assert.deepEqual(g.lerVinculosColados(texto), [{ tabela: 'dbo.cliente_empresa', vinculo: 'cliId', fixos: { empId: '1', tipo: '2' } }]);
+  assert.deepEqual(g.lerVinculosColados(texto), [{ tabela: 'dbo.cliente_empresa', vinculo: 'cliId', fixos: { empId: '1', tipo: '2' }, colunas: { empId: 'int', cliLimite: 'decimal(18,5)' } }]);
+  assert.deepEqual(g.lerChavesColadas(texto), { cliCidadeId: { tabela: 'dbo.cidade', campoId: 'cidId', campoCodigo: 'cidCodigoIbge', digitos: 7 } });
+  // resultado antigo (sem as colunas) continua sendo lido
+  assert.deepEqual(g.lerVinculosColados('@x.y:a:b=1')[0].colunas, {});
 });
 
 test('script de consulta do SQL Server também procura as tabelas de vínculo', () => {
@@ -145,7 +148,7 @@ test('script de consulta do SQL Server também procura as tabelas de vínculo', 
   assert.match(ss, /sys\.foreign_keys/);
   assert.match(ss, /CASE WHEN EXISTS \(SELECT 1 FROM ' \+ @nomePai \+ N' p WHERE NOT EXISTS/); // para no primeiro sem vínculo
   assert.match(ss, /sys\.partitions/); // pula pela contagem de linhas as tabelas menores
-  assert.match(ss, /SELECT @estrutura \+ @vinculos AS estrutura;$/);
+  assert.match(ss, /SELECT @estrutura \+ @vinculos \+ @chaves \+ ISNULL\(@filhas, N''\) AS estrutura;$/);
   assert.ok(!ss.includes('STRING_AGG'));
 });
 
@@ -166,4 +169,26 @@ test('script de consulta do SQL Server traz o tamanho das colunas de texto', () 
   const ss = g.scriptConsultaEstrutura('produto', 'sqlserver');
   assert.match(ss, /CAST\(c\.max_length AS varchar\(10\)\)/);
   assert.match(ss, /BETWEEN 1 AND 3/); // vínculo precisa de outra coluna obrigatória (ex: empId)
+});
+
+test('tabela extra usa o tipo da coluna vindo do script de consulta (código "0" vai como texto)', () => {
+  const r = g.gerarSqlScript([{ id: 1, cod: 0, venda: '20,5', ean: '7891234567895' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: {
+      id: 'proId',
+      cod: { tipo: 'extra', tabela: 'produto_empresa', coluna: 'proCodigo' },
+      venda: { tipo: 'extra', tabela: 'produto_empresa', coluna: 'proVenda' },
+      ean: { tipo: 'extra', tabela: 'codBarras', coluna: 'cdbCodigo' }
+    },
+    extras: {
+      produto_empresa: { vinculo: 'proId', fixos: { empId: '1' }, sempre: true, tipos: { proCodigo: 'varchar(50)', proVenda: 'decimal(18,5)', empId: 'int' } },
+      codBarras: { vinculo: 'cdbIdProd', tipos: { cdbCodigo: 'varchar(20)' } }
+    }
+  });
+  assert.match(r.sqlCompleto, /\[proCodigo\] = N'0', \[proVenda\] = 20\.5/);
+  assert.match(r.sqlCompleto, /INSERT INTO \[codBarras\] \(\[cdbIdProd\], \[cdbCodigo\]\) VALUES \(1, N'7891234567895'\)/);
+});
+
+test('resultado colado com tabelas filhas (&) e chaves (#): só as colunas viram estrutura', () => {
+  assert.deepEqual(g.lerEstruturaColada('a:int;&dbo.codBarras:cdbIdProd:cdbCodigo/varchar(20);#b:dbo.x:id:cod:'), { a: 'int' });
 });

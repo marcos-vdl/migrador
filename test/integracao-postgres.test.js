@@ -174,5 +174,18 @@ test('script de consulta encontra a tabela de vínculo (todo registro tem) e ign
   const r = await cliente.query(scriptConsultaEstrutura('migrador_teste.pessoa', 'postgres'));
   const texto = r.rows[0].estrutura;
   assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'text', apelido: 'character varying(15)' });
-  assert.deepEqual(lerVinculosColados(texto), [{ tabela: 'migrador_teste.pessoa_emp', vinculo: 'pessoa_id', fixos: { emp_id: '1' } }]);
+  assert.deepEqual(lerVinculosColados(texto), [{ tabela: 'migrador_teste.pessoa_emp', vinculo: 'pessoa_id', fixos: { emp_id: '1' }, colunas: { emp_id: 'integer' } }]);
+});
+
+test('script de consulta traz chaves estrangeiras com código e tabelas filhas pequenas', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.cest2 (ces_id serial PRIMARY KEY, ces_codigo varchar(10) NOT NULL);
+    INSERT INTO migrador_teste.cest2 (ces_codigo) VALUES ('0100100'), ('2806300');
+    CREATE TABLE migrador_teste.prod3 (id int PRIMARY KEY, nome varchar(100), cest_id int REFERENCES migrador_teste.cest2(ces_id));
+    CREATE TABLE migrador_teste.barras3 (id serial PRIMARY KEY, prod_id int NOT NULL REFERENCES migrador_teste.prod3(id), codigo varchar(20));`);
+  const { scriptConsultaEstrutura, lerChavesColadas, lerEstruturaColada } = require('../src/gerador');
+  const r = await cliente.query(scriptConsultaEstrutura('migrador_teste.prod3', 'postgres'));
+  const texto = r.rows[0].estrutura;
+  assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'character varying(100)', cest_id: 'integer' });
+  assert.deepEqual(lerChavesColadas(texto), { cest_id: { tabela: 'migrador_teste.cest2', campoId: 'ces_id', campoCodigo: 'ces_codigo', digitos: 7 } });
+  assert.match(texto, /;&migrador_teste\.barras3:prod_id:codigo\/character varying\(20\)$/);
 });
