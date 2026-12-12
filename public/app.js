@@ -146,13 +146,97 @@
     return input;
   }
 
+  // ------- Campo com busca (combo): clica e vê tudo, digita e filtra pelo que contém -------
+  function criarCombo(opcoes, valorInicial, aoMudar) {
+    const caixa = document.createElement('div');
+    caixa.className = 'combo';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'select-mapeamento combo-input';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    const lista = document.createElement('div');
+    lista.className = 'combo-lista';
+    lista.style.display = 'none';
+    caixa.append(input, lista);
+
+    const textoDe = (valor) => (opcoes.find(o => o.valor === valor) || {}).texto ?? valor;
+    let marcado = -1;
+    let visiveis = [];
+
+    function definir(valor) {
+      input.dataset.valor = valor;
+      input.value = valor === '' ? '' : textoDe(valor);
+      const conhecido = valor === '' || opcoes.some(o => o.valor === valor);
+      input.classList.toggle('combo-desconhecido', !conhecido);
+      input.title = conhecido ? '' : 'Esta coluna não existe na estrutura colada: ela vai ficar fora do script.';
+    }
+    function desenhar(filtro) {
+      limpar(lista);
+      const f = normalizar(filtro || '');
+      visiveis = opcoes.filter(o => !f || normalizar(o.texto).includes(f));
+      if (marcado === -2) marcado = Math.max(0, visiveis.findIndex(o => !o.especial)); // digitando: 1ª coluna que bate
+      visiveis.slice(0, 300).forEach((o, i) => {
+        const item = document.createElement('div');
+        item.className = 'combo-item' + (o.especial ? ' combo-especial' : '') + (i === marcado ? ' combo-marcado' : '');
+        item.textContent = o.texto;
+        item.addEventListener('mousedown', (e) => { e.preventDefault(); escolher(o); });
+        lista.appendChild(item);
+      });
+      if (!visiveis.length) {
+        const vazio = document.createElement('div');
+        vazio.className = 'combo-item combo-especial';
+        vazio.textContent = 'Nenhuma coluna com esse nome';
+        lista.appendChild(vazio);
+      }
+      lista.style.display = 'block';
+    }
+    function escolher(o) {
+      definir(o.valor);
+      lista.style.display = 'none';
+      input.blur();
+      aoMudar(o.valor);
+    }
+    input.addEventListener('focus', () => { marcado = -1; input.select(); desenhar(''); });
+    input.addEventListener('input', () => { marcado = -2; desenhar(input.value); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        marcado = Math.max(0, Math.min(visiveis.length - 1, marcado + (e.key === 'ArrowDown' ? 1 : -1)));
+        desenhar(input.value === textoDe(input.dataset.valor) ? '' : input.value);
+        const el = lista.children[marcado];
+        if (el) el.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (visiveis[marcado >= 0 ? marcado : 0]) escolher(visiveis[marcado >= 0 ? marcado : 0]);
+      } else if (e.key === 'Escape') {
+        definir(input.dataset.valor || '');
+        lista.style.display = 'none';
+        input.blur();
+      }
+    });
+    input.addEventListener('blur', () => {
+      lista.style.display = 'none';
+      // Digitou e saiu sem escolher: aceita se bater com alguma opção; senão volta ao que era.
+      const texto = input.value.trim();
+      if (texto === textoDe(input.dataset.valor)) return;
+      const achou = opcoes.find(o => normalizar(o.texto) === normalizar(texto));
+      if (achou) { definir(achou.valor); aoMudar(achou.valor); }
+      else if (!texto) { definir(''); aoMudar(''); }
+      else definir(input.dataset.valor || '');
+    });
+    definir(valorInicial);
+    return { caixa, input };
+  }
+
   function desenharConfig(linha, select, origem, destinos) {
     const antigo = linha.querySelector('.mapeamento-extra');
     if (antigo) antigo.remove();
-    if (select.value !== '#busca' && select.value !== '#extra') return;
+    const valor = select.dataset.valor;
+    if (valor !== '#busca' && valor !== '#extra') return;
     const caixa = document.createElement('div');
     caixa.className = 'mapeamento-extra';
-    if (select.value === '#busca') {
+    if (valor === '#busca') {
       const coluna = campoConfig(origem, 'coluna', 'coluna desta tabela', 'Coluna da tabela de destino que recebe o ID (ex: proCestId)');
       coluna.setAttribute('list', 'listaDestinos');
       caixa.append(coluna,
@@ -174,7 +258,7 @@
     const destinos = colunasDestinoColadas();
     // Guarda o que o usuário já escolheu, para não perder ao redesenhar.
     const escolhidos = {};
-    document.querySelectorAll('.select-mapeamento').forEach(s => { escolhidos[s.dataset.colunaOrigem] = s.value; });
+    document.querySelectorAll('.select-mapeamento').forEach(s => { escolhidos[s.dataset.colunaOrigem] = s.dataset.valor; });
     limpar(mapeamentoContainer);
     if (!marcadas.length || !destinos.length) {
       mapeamentoBox.style.display = 'none';
@@ -193,38 +277,41 @@
       nome.style.fontWeight = 'bold';
       const seta = document.createElement('span');
       seta.textContent = '→';
-      const select = document.createElement('select');
-      select.className = 'select-mapeamento';
-      select.dataset.colunaOrigem = origem;
-      select.style.cssText = 'font-size:11px; padding:3px;';
-      select.appendChild(new Option(`(mesmo nome: ${origem})`, ''));
-      destinos.forEach(d => select.appendChild(new Option(d, d)));
-      select.appendChild(new Option('🔎 Buscar o ID em outra tabela…', '#busca'));
-      select.appendChild(new Option('➕ Gravar em outra tabela…', '#extra'));
-      select.appendChild(new Option('🚫 Não levar esta coluna', '#ignorar'));
-      if (escolhidos[origem] !== undefined && (escolhidos[origem] === '' || [...select.options].some(o => o.value === escolhidos[origem]) )) {
-        select.value = escolhidos[origem];
+      const opcoes = [
+        { texto: `(mesmo nome: ${origem})`, valor: '', especial: true },
+        ...destinos.map(d => ({ texto: d, valor: d })),
+        { texto: '🔎 Buscar o ID em outra tabela…', valor: '#busca', especial: true },
+        { texto: '➕ Gravar em outra tabela…', valor: '#extra', especial: true },
+        { texto: '🚫 Não levar esta coluna', valor: '#ignorar', especial: true }
+      ];
+      let inicial = '';
+      if (escolhidos[origem] !== undefined && opcoes.some(o => o.valor === escolhidos[origem])) {
+        inicial = escolhidos[origem];
       } else {
         sugeridosParecidos.delete(origem);
         const s = sugerirDestino(origem, destinos, prefixo);
         if (s) {
-          select.value = s.destino;
+          inicial = s.destino;
           if (s.parecido) sugeridosParecidos.add(origem);
         }
       }
+      let select;
+      const combo = criarCombo(opcoes, inicial, () => {
+        sugeridosParecidos.delete(origem);
+        const aviso = nome.querySelector('.mapeamento-sugerido');
+        if (aviso) aviso.remove();
+        desenharConfig(linha, select, origem, destinos);
+      });
+      select = combo.input;
+      select.dataset.colunaOrigem = origem;
+      select.placeholder = `(mesmo nome: ${origem}) — digite para buscar`;
       if (sugeridosParecidos.has(origem)) {
         const aviso = document.createElement('span');
         aviso.className = 'mapeamento-sugerido';
         aviso.textContent = ' (nome parecido: confira)';
         nome.appendChild(aviso);
       }
-      select.addEventListener('change', () => {
-        sugeridosParecidos.delete(origem);
-        const aviso = nome.querySelector('.mapeamento-sugerido');
-        if (aviso) aviso.remove();
-        desenharConfig(linha, select, origem, destinos);
-      });
-      linha.append(nome, seta, select);
+      linha.append(nome, seta, combo.caixa);
       mapeamentoContainer.appendChild(linha);
       desenharConfig(linha, select, origem, destinos);
     });
@@ -250,7 +337,10 @@
       campo('vinculo-coluna', 'coluna do vínculo (ex: cliId)', 'Coluna dessa tabela que recebe a chave do registro principal', dados.vinculo),
       campo('vinculo-fixos', 'valores fixos (ex: empId=1)', 'Valores iguais em toda linha, separados por ; (ex: empId=1; ativo=1)', dados.fixos),
       remover);
-    if (dados.auto) linha.title = 'Encontrada pelo script de consulta: toda linha da tabela de destino tem um registro nela. Confira os valores fixos.';
+    if (dados.auto) {
+      linha.dataset.auto = '1';
+      linha.title = 'Encontrada pelo script de consulta: toda linha da tabela de destino tem um registro nela. Confira os valores fixos.';
+    }
     $('vinculosContainer').appendChild(linha);
   }
   $('btnAddVinculo').addEventListener('click', () => adicionarVinculo());
@@ -259,6 +349,12 @@
   // ";@dbo.cliente_empresa:cliId:empId=1". Elas entram sozinhas na lista, se ainda não estiverem lá.
   function aplicarVinculosDetectados() {
     const achadas = [];
+    // As que vieram de um resultado anterior (outra tabela) saem: cliente_empresa não serve para produto.
+    const atuais = (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('@'))
+      .map(t => t.slice(1).split(':')[0].trim().toLowerCase());
+    document.querySelectorAll('.vinculo-linha[data-auto="1"]').forEach(l => {
+      if (!atuais.includes(l.querySelector('.vinculo-tabela').value.trim().toLowerCase())) l.remove();
+    });
     (estruturaColada.value || '').split(';').map(t => t.trim()).filter(t => t.startsWith('@')).forEach(item => {
       const [tabela, vinculo, ...resto] = item.slice(1).split(':');
       if (!tabela || !vinculo) return;
@@ -290,8 +386,9 @@
       const vinculo = l.querySelector('.vinculo-coluna').value.trim();
       if (tabela || vinculo) extras[tabela] = { vinculo, fixos: lerFixos(l.querySelector('.vinculo-fixos').value), sempre: true };
     });
-    document.querySelectorAll('.select-mapeamento').forEach(s => {
-      const origem = s.dataset.colunaOrigem;
+    document.querySelectorAll('.select-mapeamento').forEach(el => {
+      const s = { value: el.dataset.valor || '' };
+      const origem = el.dataset.colunaOrigem;
       const c = configMapeamento[origem] || {};
       if (s.value === '#ignorar') mapeamento[origem] = false;
       else if (s.value === '#busca') {
@@ -377,6 +474,13 @@
   });
   estruturaColada.addEventListener('input', atualizarMapeamentoColunas);
   estruturaColada.addEventListener('input', aplicarVinculosDetectados);
+  // Trocou a tabela de destino: a estrutura e os vínculos colados eram da tabela anterior.
+  $('nomeTabela').addEventListener('change', () => {
+    document.querySelectorAll('.vinculo-linha[data-auto="1"]').forEach(l => l.remove());
+    $('vinculosDetectados').textContent = (estruturaColada.value || '').trim()
+      ? '⚠️ A tabela mudou: gere o script de consulta de novo e cole o novo resultado.'
+      : '';
+  });
 
   // ------- Resultado -------
   // No app instalado a cópia vai pelo processo principal do Electron (a página não tem
@@ -446,7 +550,7 @@
     });
 
     if (data.totalAvisos > 0) {
-      $('avisosResumo').textContent = `${data.totalAvisos} valor(es) não puderam ser convertidos e vão como NULL`
+      $('avisosResumo').textContent = `${data.totalAvisos} valor(es) precisaram de ajuste (NULL ou texto cortado)`
         + (data.totalAvisos > linhas.length ? ` (mostrando os primeiros ${linhas.length})` : '') + ':';
       linhas.forEach(a => {
         const tr = document.createElement('tr');

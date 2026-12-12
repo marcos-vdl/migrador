@@ -205,8 +205,15 @@ function categoriaDoTipo(tipo) {
   return null;
 }
 
+// Tamanho máximo de uma coluna de texto: varchar(20) -> 20, nvarchar(max) / text -> sem limite.
+function tamanhoDoTexto(tipo) {
+  const m = /char\s*(?:varying)?\s*\((\d+)\)/i.exec(String(tipo || ''));
+  return m ? Number(m[1]) : null;
+}
+
 // Formata um valor da planilha como literal SQL.
-// Devolve { sql, problema }: "problema" explica por que o valor virou NULL.
+// Devolve { sql, problema, aviso }: "problema" explica por que o valor virou NULL;
+// "aviso", um ajuste feito no valor (ex: texto cortado no tamanho da coluna).
 function formatarValor(val, banco, tipo, formato = 'br') {
   if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
     return { sql: 'NULL' };
@@ -219,6 +226,12 @@ function formatarValor(val, banco, tipo, formato = 'br') {
     if (val instanceof Date) texto = textoData(val);
     else if (typeof val === 'number') texto = numeroParaTexto(val);
     else texto = String(val);
+    // Texto maior que a coluna (ex: varchar(1)) faria o banco recusar o script inteiro
+    // ("dados seriam truncados"). Vai cortado, com aviso na lista.
+    const limite = tamanhoDoTexto(tipo);
+    if (limite && texto.length > limite) {
+      return { sql: literalTexto(texto.slice(0, limite), banco), aviso: `maior que a coluna (${limite} caracteres): foi cortado` };
+    }
     return { sql: literalTexto(texto, banco) };
   }
 
@@ -665,9 +678,9 @@ function gerarSqlScript(linhas, cfg = {}) {
     const val = transformarValor(bruto, alvo.transformar);
     const tipoUsado = tipo || (TRANSFORMACOES_TEXTO.includes(alvo.transformar) ? 'varchar' : null);
     const r = formatarValor(val, banco, tipoUsado, formato);
-    if (r.problema) {
+    if (r.problema || r.aviso) {
       totalAvisos++;
-      if (avisos.length < MAX_AVISOS) avisos.push({ linha: numLinha, coluna: origem, valor: String(bruto), motivo: r.problema });
+      if (avisos.length < MAX_AVISOS) avisos.push({ linha: numLinha, coluna: origem, valor: String(bruto), motivo: r.problema || r.aviso });
     }
     return r.sql;
   };
@@ -910,7 +923,7 @@ function gerarSqlScript(linhas, cfg = {}) {
   // Avisos gerais e contagem de valores com problema entram no cabeçalho.
   const extrasCabecalho = avisosGerais.map(a => `-- AVISO: ${a}`);
   if (totalAvisos > 0) {
-    extrasCabecalho.push(`-- AVISO: ${totalAvisos} valor(es) não puderam ser convertidos e foram gravados como NULL.`);
+    extrasCabecalho.push(`-- AVISO: ${totalAvisos} valor(es) precisaram de ajuste (NULL quando não deu para converter, ou texto cortado no tamanho da coluna).`);
     extrasCabecalho.push('--        A lista aparece na tela do Migrador.');
   }
   L.splice(cabecalhoFim, 0, ...extrasCabecalho);
@@ -965,8 +978,9 @@ function gerarSqlScript(linhas, cfg = {}) {
 //
 // No SQL Server e no PostgreSQL ele também procura as TABELAS DE VÍNCULO: tabelas que apontam
 // para esta por chave estrangeira e em que TODO registro desta tem uma linha (ex: cliente_empresa).
-// As outras colunas obrigatórias delas precisam ser chaves estrangeiras (no máximo 3); o valor
-// sugerido é o mais usado. Elas saem no fim como  ;@schema.tabela:colunaVinculo:coluna=valor,...
+// As outras colunas obrigatórias delas precisam ser chaves estrangeiras (de 1 a 3, ex: empId); o valor
+// sugerido é o mais usado. Tabelas sem nenhuma dessas colunas (ex: codBarras) não contam:
+// gravar só o vínculo criaria registros vazios. Elas saem no fim como  ;@schema.tabela:colunaVinculo:coluna=valor,...
 function scriptConsultaEstrutura(nomeTabela, banco) {
   const partes = separarNomeTabela(nomeTabela);
   const tabela = partes[partes.length - 1];
@@ -983,6 +997,15 @@ function scriptConsultaEstrutura(nomeTabela, banco) {
 DECLARE @obj int = OBJECT_ID(${completa});
 DECLARE @estrutura nvarchar(max) = STUFF((
   SELECT ';' + c.name + ':' + t.name
+    + CASE
+        WHEN t.name IN ('varchar', 'char', 'varbinary', 'binary')
+          THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(10)) END + ')'
+        WHEN t.name IN ('nvarchar', 'nchar')
+          THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS varchar(10)) END + ')'
+        WHEN t.name IN ('decimal', 'numeric')
+          THEN '(' + CAST(c.precision AS varchar(10)) + ',' + CAST(c.scale AS varchar(10)) + ')'
+        ELSE ''
+      END
   FROM sys.columns c
   JOIN sys.types t ON c.user_type_id = t.user_type_id
   WHERE c.object_id = @obj
@@ -1022,7 +1045,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM sys.columns c
                    WHERE ${obrigatoria('c')}
                      AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns f WHERE f.parent_object_id = @filha AND f.parent_column_id = c.column_id))
-       AND (SELECT COUNT(*) FROM sys.columns c WHERE ${obrigatoria('c')}) <= 3
+       AND (SELECT COUNT(*) FROM sys.columns c WHERE ${obrigatoria('c')}) BETWEEN 1 AND 3
     BEGIN
       -- Para no primeiro registro sem vínculo (rápido para tabelas como venda).
       SET @sql = N'SELECT @n = CASE WHEN EXISTS (SELECT 1 FROM ' + @nomePai + N' p WHERE NOT EXISTS (SELECT 1 FROM ' + @nomeFilha
@@ -1068,7 +1091,10 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   const obrigatoria = (o) => `${o}.attrelid = con.conrelid AND ${o}.attnum > 0 AND NOT ${o}.attisdropped AND ${o}.attnotnull
           AND NOT ${o}.atthasdef AND ${o}.attidentity = '' AND ${o}.attgenerated = '' AND ${o}.attnum <> con.conkey[1]`;
   return `SELECT (
-  SELECT string_agg(column_name || ':' || data_type, ';' ORDER BY ordinal_position)
+  SELECT string_agg(column_name || ':' || CASE
+      WHEN character_maximum_length IS NOT NULL THEN data_type || '(' || character_maximum_length || ')'
+      WHEN data_type = 'numeric' AND numeric_precision IS NOT NULL THEN 'numeric(' || numeric_precision || ',' || numeric_scale || ')'
+      ELSE data_type END, ';' ORDER BY ordinal_position)
   FROM information_schema.columns
   WHERE table_schema = ${schema ? lit(schema) : 'current_schema()'}
     AND table_name = ${lit(tabela)}
@@ -1093,7 +1119,7 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
          OR c.reltuples >= (SELECT t.reltuples FROM pg_class t WHERE t.oid = con.confrelid) * 0.9)
     AND NOT EXISTS (SELECT 1 FROM pg_attribute o WHERE ${obrigatoria('o')}
           AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = con.conrelid AND k.contype = 'f' AND o.attnum = ANY (k.conkey)))
-    AND (SELECT count(*) FROM pg_attribute o WHERE ${obrigatoria('o')}) <= 3
+    AND (SELECT count(*) FROM pg_attribute o WHERE ${obrigatoria('o')}) BETWEEN 1 AND 3
     AND (xpath('/row/n/text()', query_to_xml(
           format('SELECT count(*) AS n FROM (SELECT 1 FROM %s LIMIT 1) x', con.confrelid::regclass), false, true, '')))[1]::text::int > 0
     AND (xpath('/row/n/text()', query_to_xml(

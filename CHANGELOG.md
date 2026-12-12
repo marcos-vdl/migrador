@@ -2,6 +2,13 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.2.9
+
+- Texto maior que a coluna (ex: `varchar(1)`) é cortado com aviso, em vez de o banco recusar o script inteiro ("dados seriam truncados"). O script de consulta agora traz o tamanho das colunas.
+- Mapeamento com busca: clique e veja todas as colunas, ou digite parte do nome para filtrar (ex: "ven" → `proVenda`).
+- Tabelas de vínculo encontradas para uma tabela saem da lista ao colar o resultado de outra ou trocar o nome da tabela (antes, o `cliente_empresa` ficava ao migrar produtos).
+- Tabela de vínculo precisa de outra coluna obrigatória além da chave (ex: `empId`): `codBarras` não entra mais sozinha.
+
 ## 1.2.8
 
 - Script de consulta bem mais rápido: a busca das tabelas de vínculo para no primeiro registro sem vínculo e pula, pela contagem de linhas do banco, as tabelas menores.

@@ -405,6 +405,17 @@
     .vinculo-linha { display: grid; grid-template-columns: 1fr 1fr 1.2fr auto; gap: 4px; margin-bottom: 4px; }
     .vinculo-linha input { font-size: 11px !important; padding: 3px 5px !important; }
     .vinculo-linha button { padding: 2px 8px; }
+    /* Campo com busca do mapeamento */
+    .combo { position: relative; }
+    .combo-input { font-size: 11px !important; padding: 3px 5px !important; }
+    .combo-input.combo-desconhecido { background: #ffe0e0 !important; }
+    .combo-lista {
+      position: absolute; left: 0; right: 0; top: 100%; z-index: 30; max-height: 220px; overflow-y: auto;
+      background: #fff; border: 1px solid #000; box-shadow: 2px 2px 0 #808080; font-size: 11px;
+    }
+    .combo-item { padding: 3px 6px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .combo-item:hover, .combo-item.combo-marcado { background: #000080; color: #fff; }
+    .combo-especial { color: #404040; font-style: italic; }
     .mapeamento-sugerido { font-weight: normal; color: #806000; font-size: 10px; }
 
     .link-atualizacao {

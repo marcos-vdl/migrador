@@ -165,10 +165,14 @@ test('script de consulta encontra a tabela de vínculo (todo registro tem) e ign
       pessoa_id int NOT NULL REFERENCES migrador_teste.pessoa(id));
     INSERT INTO migrador_teste.pessoa_emp (emp_id, pessoa_id) VALUES (1, 1), (1, 2), (2, 1);
     CREATE TABLE migrador_teste.pedido (id serial PRIMARY KEY, pessoa_id int NOT NULL REFERENCES migrador_teste.pessoa(id), total numeric NOT NULL);
-    INSERT INTO migrador_teste.pedido (pessoa_id, total) VALUES (1, 10);`);
+    INSERT INTO migrador_teste.pedido (pessoa_id, total) VALUES (1, 10);
+    -- todo mundo tem telefone, mas sem outra coluna obrigatória (como codBarras): não é vínculo
+    CREATE TABLE migrador_teste.pessoa_tel (id serial PRIMARY KEY, pessoa_id int NOT NULL REFERENCES migrador_teste.pessoa(id), tel varchar(20));
+    INSERT INTO migrador_teste.pessoa_tel (pessoa_id, tel) VALUES (1, '1'), (2, '2');
+    ALTER TABLE migrador_teste.pessoa ADD COLUMN apelido varchar(15);`);
   const { scriptConsultaEstrutura, lerVinculosColados, lerEstruturaColada } = require('../src/gerador');
   const r = await cliente.query(scriptConsultaEstrutura('migrador_teste.pessoa', 'postgres'));
   const texto = r.rows[0].estrutura;
-  assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'text' });
+  assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'text', apelido: 'character varying(15)' });
   assert.deepEqual(lerVinculosColados(texto), [{ tabela: 'migrador_teste.pessoa_emp', vinculo: 'pessoa_id', fixos: { emp_id: '1' } }]);
 });

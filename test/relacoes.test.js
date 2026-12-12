@@ -148,3 +148,22 @@ test('script de consulta do SQL Server também procura as tabelas de vínculo', 
   assert.match(ss, /SELECT @estrutura \+ @vinculos AS estrutura;$/);
   assert.ok(!ss.includes('STRING_AGG'));
 });
+
+test('texto maior que a coluna é cortado, com aviso (evita "dados seriam truncados")', () => {
+  const r = g.gerarSqlScript([{ id: 1, tipo: '00 - Mercadoria para Revenda', nome: 'ok' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir',
+    mapeamento: { id: 'proId', tipo: 'proTipo', nome: 'proDescricao' },
+    tiposReais: { proId: 'int', proTipo: 'varchar(1)', proDescricao: 'varchar(100)' }
+  });
+  assert.match(r.sqlCompleto, /\[proTipo\] = N'0'/);
+  assert.equal(r.totalAvisos, 1);
+  assert.deepEqual(r.avisos[0], { linha: 2, coluna: 'tipo', valor: '00 - Mercadoria para Revenda', motivo: 'maior que a coluna (1 caracteres): foi cortado' });
+  // nvarchar(max) e text não têm limite
+  assert.equal(g.formatarValor('x'.repeat(5000), 'sqlserver', 'nvarchar(max)').aviso, undefined);
+});
+
+test('script de consulta do SQL Server traz o tamanho das colunas de texto', () => {
+  const ss = g.scriptConsultaEstrutura('produto', 'sqlserver');
+  assert.match(ss, /CAST\(c\.max_length AS varchar\(10\)\)/);
+  assert.match(ss, /BETWEEN 1 AND 3/); // vínculo precisa de outra coluna obrigatória (ex: empId)
+});
