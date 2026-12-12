@@ -26,9 +26,9 @@ test('busca de ID: CEST vira subconsulta, com zero à esquerda e aviso se não a
     nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar',
     mapeamento: { id: 'proId', cest: { tipo: 'busca', coluna: 'proCestId', tabela: 'proCEST', campoCodigo: 'cesCodigo', campoId: 'cesId', digitos: 7, rotulo: 'CEST' } }
   });
-  assert.match(r.sqlCompleto, /\[proCestId\] = \(SELECT TOP 1 \[cesId\] FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\)/);
+  assert.match(r.sqlCompleto, /\[proCestId\] = COALESCE\(\(SELECT TOP 1 \[cesId\] FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\), \[proCestId\]\)/);
   assert.match(r.sqlCompleto, /WHERE \[cesCodigo\] = N'0100200'/);
-  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\) PRINT N'Linha 2 da planilha: CEST "0100100" não existe em proCEST \(campo gravado vazio\)\.';/);
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\) PRINT N'Linha 2 da planilha: CEST "0100100" não existe em proCEST \(cadastro existente fica como estava; novo fica vazio\)\.';/);
   // Linha 4 (CEST vazio): NULL e nenhum aviso.
   assert.ok(!r.sqlCompleto.includes('Linha 4 da planilha: CEST'));
   assert.match(r.sqlCompleto, /-- Busca de ID: cest -> proCestId \(proCEST\.cesCodigo\)/);
@@ -191,4 +191,25 @@ test('tabela extra usa o tipo da coluna vindo do script de consulta (código "0"
 
 test('resultado colado com tabelas filhas (&) e chaves (#): só as colunas viram estrutura', () => {
   assert.deepEqual(g.lerEstruturaColada('a:int;&dbo.codBarras:cdbIdProd:cdbCodigo/varchar(20);#b:dbo.x:id:cod:'), { a: 'int' });
+});
+
+test('busca de ID que não acha não apaga o valor que o cadastro já tem (UPDATE)', () => {
+  const cfg = {
+    nomeTabela: 'produto', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: { id: 'pro_id', cest: { tipo: 'busca', coluna: 'cest_id', tabela: 'cest', campoCodigo: 'codigo', campoId: 'id' } }
+  };
+  const linhas = [{ id: 1, cest: '9999999' }];
+  assert.match(g.gerarSqlScript(linhas, { ...cfg, banco: 'sqlserver' }).sqlCompleto, /UPDATE \[produto\] SET \[cest_id\] = COALESCE\(\(SELECT TOP 1 \[id\] FROM \[cest\] WHERE \[codigo\] = N'9999999'\), \[cest_id\]\)/);
+  assert.match(g.gerarSqlScript(linhas, { ...cfg, banco: 'postgres' }).sqlCompleto, /DO UPDATE SET "cest_id" = COALESCE\(EXCLUDED\."cest_id", "produto"\."cest_id"\)/);
+  assert.match(g.gerarSqlScript(linhas, { ...cfg, banco: 'mysql' }).sqlCompleto, /`cest_id` = COALESCE\(VALUES\(`cest_id`\), `cest_id`\)/);
+});
+
+test('tabela filha com "a planilha substitui": apaga os códigos antigos do registro, e só quando a célula tem valor', () => {
+  const r = g.gerarSqlScript([{ id: 2990, ean: '9780201379624' }, { id: 2991, ean: '' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'desfazer',
+    mapeamento: { id: 'proId', ean: { tipo: 'extra', tabela: 'codBarras', coluna: 'cdbCodigo' } },
+    extras: { codBarras: { vinculo: 'cdbIdProd', substituir: true, tipos: { cdbCodigo: 'varchar(20)' } } }
+  });
+  assert.match(r.sqlCompleto, /DELETE FROM \[codBarras\] WHERE \[cdbIdProd\] = 2990 AND \[cdbCodigo\] NOT IN \(N'9780201379624'\);\nIF NOT EXISTS/);
+  assert.ok(!r.sqlCompleto.includes('[cdbIdProd] = 2991'));
 });

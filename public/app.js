@@ -282,12 +282,31 @@
     const antigo = linha.querySelector('.mapeamento-extra');
     if (antigo) antigo.remove();
     const valor = select.dataset.valor;
+    // Tabela filha (ex: codBarras): a planilha substitui os valores que o registro já tem?
+    if (valor && valor.startsWith('#extra:')) {
+      const tabela = valor.split(':')[1];
+      if (filhasColadas().some(f => f.tabela.toLowerCase() === tabela.toLowerCase())) {
+        configMapeamento[origem] = configMapeamento[origem] || {};
+        const rotulo = document.createElement('label');
+        rotulo.className = 'mapeamento-extra mapeamento-nota win98-chk-item';
+        rotulo.style.cssText = 'font-weight: normal; padding: 0; gap: 4px;';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = configMapeamento[origem].substituir !== false;
+        chk.addEventListener('change', () => { configMapeamento[origem].substituir = chk.checked; });
+        const texto = document.createElement('span');
+        texto.textContent = `A planilha substitui os que o registro já tem em ${nomeCurto(tabela)} (só quando a célula tiver valor). Desmarcado: só acrescenta.`;
+        rotulo.append(chk, texto);
+        linha.appendChild(rotulo);
+      }
+      return;
+    }
     const fk = valor && !valor.startsWith('#') ? chavesColadas()[valor.toLowerCase()] : null;
     if (fk) {
       const nota = document.createElement('div');
       nota.className = 'mapeamento-extra mapeamento-nota';
       nota.textContent = `🔎 ${valor} guarda o ID de ${nomeCurto(fk.tabela)}: o valor da planilha é procurado em ${fk.campoCodigo}`
-        + (fk.digitos ? ` (${fk.digitos} dígitos)` : '') + '. Se não achar, grava vazio e o banco avisa a linha.';
+        + (fk.digitos ? ` (${fk.digitos} dígitos)` : '') + '. Se não achar, o banco avisa a linha e o cadastro que já existe fica como estava.';
       linha.appendChild(nota);
       return;
     }
@@ -353,7 +372,7 @@
     const candidatos = [
       ...destinos.map(d => {
         const fk = chaves[d.toLowerCase()];
-        return { valor: d, nomes: [d, ...(fk ? [d.replace(/_?id$/i, ''), fk.campoCodigo] : [])] };
+        return { valor: d, nomes: [d, ...(fk ? [d.replace(/_?id$/i, ''), fk.campoCodigo, nomeCurto(fk.tabela)] : [])] };
       }),
       ...opcoesVinculo.map(o => ({ valor: o.valor, nomes: [o.coluna], bonus: 0.04 })),
       ...opcoesFilha.map(o => ({ valor: o.valor, nomes: o.nomes, soExato: true }))
@@ -493,7 +512,7 @@
         const chave = Object.keys(extras).find(t => t.toLowerCase() === tabela.toLowerCase());
         if (chave) extras[chave].tipos = extras[chave].tipos || (v || f || {}).tipos;
         else if (v) extras[tabela] = { vinculo: v.vinculo, fixos: lerFixos(v.fixos.join(';')), tipos: v.tipos };
-        else if (f) extras[tabela] = { vinculo: f.vinculo, tipos: f.tipos };
+        else if (f) extras[tabela] = { vinculo: f.vinculo, tipos: f.tipos, substituir: (configMapeamento[origem] || {}).substituir !== false };
       } else if (fk) {
         mapeamento[origem] = { tipo: 'busca', coluna: s.value, tabela: fk.tabela, campoCodigo: fk.campoCodigo, campoId: fk.campoId,
           digitos: fk.digitos || undefined, ordem: [[fk.campoId, 'asc']], rotulo: origem };

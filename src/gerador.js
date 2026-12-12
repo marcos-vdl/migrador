@@ -421,7 +421,7 @@ function sqlBusca(busca, codigo, banco) {
 // Mensagem no banco quando o código não existe na outra tabela. No PostgreSQL vai dentro de um bloco DO.
 function sqlAvisoBusca(busca, codigo, numLinha, banco) {
   const existe = `SELECT 1 FROM ${citarTabela(busca.tabela, banco)} WHERE ${sqlOndeBusca(busca, codigo, banco)}`;
-  const texto = `Linha ${numLinha} da planilha: ${busca.rotulo || busca.campoCodigo} "${codigo}" não existe em ${busca.tabela} (campo gravado vazio).`;
+  const texto = `Linha ${numLinha} da planilha: ${busca.rotulo || busca.campoCodigo} "${codigo}" não existe em ${busca.tabela} (cadastro existente fica como estava; novo fica vazio).`;
   if (banco === 'sqlserver') return `IF NOT EXISTS (${existe}) PRINT ${literalTexto(texto, banco)};`;
   if (banco === 'postgres') return `IF NOT EXISTS (${existe}) THEN RAISE NOTICE '%', ${literalTexto(texto, banco)}; END IF;`;
   return `SELECT ${literalTexto(texto, banco)} AS aviso FROM DUAL WHERE NOT EXISTS (${existe});`;
@@ -640,6 +640,7 @@ function gerarSqlScript(linhas, cfg = {}) {
       vinculo: validarNome(c && c.vinculo, `a coluna da tabela ${nome} que guarda a chave (vínculo)`),
       fixos,
       tipos,
+      substituir: !!(c && c.substituir),
       sempre: !!(c && c.sempre),
       multiplos: Object.keys(fixos).length === 0
     };
@@ -837,7 +838,8 @@ function gerarSqlScript(linhas, cfg = {}) {
     let cmd;
 
     if (modo === 'inserir' && banco === 'sqlserver') {
-      const sets = demais.map(f => `${citar(f.destino)} = ${valorDe(f)}`).join(', ');
+      // Busca de ID que não achou (ou célula vazia) não apaga o que o cadastro já tem.
+      const sets = demais.map(f => `${citar(f.destino)} = ${f.alvo.tipo === 'busca' ? `COALESCE(${valorDe(f)}, ${citar(f.destino)})` : valorDe(f)}`).join(', ');
       if (sets) {
         cmd = `IF EXISTS (SELECT 1 FROM ${tabela} WHERE ${pkCitada} = ${valorPk})\n`;
         cmd += `  UPDATE ${tabela} SET ${sets} WHERE ${pkCitada} = ${valorPk};\n`;
@@ -848,12 +850,16 @@ function gerarSqlScript(linhas, cfg = {}) {
         cmd += `  INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')});`;
       }
     } else if (modo === 'inserir' && banco === 'postgres') {
-      const sets = demais.map(f => `${citar(f.destino)} = EXCLUDED.${citar(f.destino)}`).join(', ');
+      const sets = demais.map(f => (f.alvo.tipo === 'busca'
+        ? `${citar(f.destino)} = COALESCE(EXCLUDED.${citar(f.destino)}, ${tabela}.${citar(f.destino)})`
+        : `${citar(f.destino)} = EXCLUDED.${citar(f.destino)}`)).join(', ');
       cmd = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')})\n`;
       cmd += sets ? `  ON CONFLICT (${pkCitada}) DO UPDATE SET ${sets};` : `  ON CONFLICT (${pkCitada}) DO NOTHING;`;
     } else if (modo === 'inserir') {
       // VALUES() ainda é a forma que funciona no MariaDB e em qualquer MySQL.
-      const sets = demais.map(f => `${citar(f.destino)} = VALUES(${citar(f.destino)})`).join(', ');
+      const sets = demais.map(f => (f.alvo.tipo === 'busca'
+        ? `${citar(f.destino)} = COALESCE(VALUES(${citar(f.destino)}), ${citar(f.destino)})`
+        : `${citar(f.destino)} = VALUES(${citar(f.destino)})`)).join(', ');
       cmd = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')})\n`;
       cmd += `  ON DUPLICATE KEY UPDATE ${sets || `${pkCitada} = ${pkCitada}`};`;
     } else {
@@ -879,6 +885,12 @@ function gerarSqlScript(linhas, cfg = {}) {
         const bruto = linha[campos[0].origem];
         const partesValor = vazio(bruto) ? [] : comoTexto(bruto).split(/[;|\n]+/).map(s => s.trim()).filter(Boolean);
         conjuntos = [...new Set(partesValor)].map(p => [{ coluna: campos[0].alvo.coluna, sql: valorCampo(campos[0], p) }]);
+        // "A planilha substitui": apaga os valores deste registro que não estão na célula (ex: código de barras antigo).
+        // Célula vazia não apaga nada.
+        const novos = conjuntos.map(x => x[0].sql).filter(v => v !== 'NULL');
+        if (c.substituir && novos.length) {
+          partes.push(`DELETE FROM ${citarTabela(t, banco)} WHERE ${citar(c.vinculo)} = ${vinculo} AND ${citar(campos[0].alvo.coluna)} NOT IN (${novos.join(', ')});`);
+        }
       } else {
         conjuntos = [campos.map(e => ({ coluna: e.alvo.coluna, sql: valorCampo(e, linha[e.origem]) }))];
       }
@@ -1091,18 +1103,16 @@ BEGIN
   DEALLOCATE fks;
 END
 
--- Chaves estrangeiras desta tabela (ex: proCestId -> proCEST.cesId). Quando a tabela de lá tem uma
--- coluna de código (nome com "cod"), o Migrador busca o ID pelo código da planilha.
+-- Chaves estrangeiras desta tabela (ex: proCestId -> proCEST.cesId). O Migrador busca o ID pela coluna
+-- de código da tabela de lá. Escolha da coluna: com "cod" no nome e só números (ex: ncmCodigoNCM, e não
+-- ncmCodigoCript); senão, a de nome (ex: fabNome); senão, a de descrição.
 -- Saem como #coluna:tabela:colunaId:colunaCodigo:digitos (digitos: todos os códigos numéricos e do mesmo tamanho).
-DECLARE @chaves nvarchar(max) = N'', @fkCol sysname, @refObj int, @refId sysname, @refCod sysname, @digitos int, @nomeRef nvarchar(600);
+DECLARE @chaves nvarchar(max) = N'', @fkCol sysname, @refObj int, @refId sysname, @refCod sysname, @digitos int,
+        @nomeRef nvarchar(600), @cand sysname, @nao int, @nota int, @notaCand int;
 IF @obj IS NOT NULL
 BEGIN
   DECLARE fkp CURSOR LOCAL FAST_FORWARD FOR
-    SELECT pc.name, fkc.referenced_object_id, rc.name,
-      (SELECT TOP 1 c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
-       WHERE c.object_id = fkc.referenced_object_id AND c.column_id <> rc.column_id
-         AND t.name IN ('varchar', 'nvarchar', 'char', 'nchar') AND LOWER(c.name) LIKE '%cod%'
-       ORDER BY c.column_id)
+    SELECT pc.name, fkc.referenced_object_id, rc.name
     FROM sys.foreign_keys fk
     JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
     JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
@@ -1110,21 +1120,50 @@ BEGIN
     WHERE fk.parent_object_id = @obj AND fk.referenced_object_id <> @obj
       AND NOT EXISTS (SELECT 1 FROM sys.foreign_key_columns x WHERE x.constraint_object_id = fk.object_id AND x.constraint_column_id > 1);
   OPEN fkp;
-  FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId, @refCod;
+  FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId;
   WHILE @@FETCH_STATUS = 0
   BEGIN
+    SET @nomeRef = QUOTENAME(OBJECT_SCHEMA_NAME(@refObj)) + N'.' + QUOTENAME(OBJECT_NAME(@refObj));
+    SET @refCod = NULL;
+    SET @nota = 0;
+    DECLARE cand CURSOR LOCAL FAST_FORWARD FOR
+      SELECT c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
+      WHERE c.object_id = @refObj AND c.name <> @refId AND t.name IN ('varchar', 'nvarchar', 'char', 'nchar')
+        AND (LOWER(c.name) LIKE '%cod%' OR LOWER(c.name) LIKE '%nome%' OR LOWER(c.name) LIKE '%desc%')
+      ORDER BY c.column_id;
+    OPEN cand;
+    FETCH NEXT FROM cand INTO @cand;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      IF LOWER(@cand) LIKE '%cod%'
+      BEGIN
+        SET @sql = N'SELECT @n = COUNT(*) FROM (SELECT TOP 1 1 AS x FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@cand) + N' LIKE ''%[^0-9]%'') a';
+        EXEC sp_executesql @sql, N'@n int OUTPUT', @nao OUTPUT;
+        SET @notaCand = CASE WHEN @nao = 0 THEN 4 ELSE 1 END;
+      END
+      ELSE SET @notaCand = CASE WHEN LOWER(@cand) LIKE '%nome%' THEN 3 ELSE 2 END;
+      IF @notaCand > @nota
+      BEGIN
+        SET @nota = @notaCand;
+        SET @refCod = @cand;
+      END
+      FETCH NEXT FROM cand INTO @cand;
+    END
+    CLOSE cand;
+    DEALLOCATE cand;
     IF @refCod IS NOT NULL
     BEGIN
-      SET @nomeRef = QUOTENAME(OBJECT_SCHEMA_NAME(@refObj)) + N'.' + QUOTENAME(OBJECT_NAME(@refObj));
       SET @digitos = NULL;
-      SET @sql = N'SELECT @d = CASE WHEN MIN(LEN(' + QUOTENAME(@refCod) + N')) = MAX(LEN(' + QUOTENAME(@refCod) + N'))'
-        + N' AND SUM(CASE WHEN ' + QUOTENAME(@refCod) + N' LIKE ''%[^0-9]%'' THEN 1 ELSE 0 END) = 0'
-        + N' THEN MAX(LEN(' + QUOTENAME(@refCod) + N')) END FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@refCod) + N' <> ''''';
-      EXEC sp_executesql @sql, N'@d int OUTPUT', @digitos OUTPUT;
+      IF @nota = 4
+      BEGIN
+        SET @sql = N'SELECT @d = CASE WHEN MIN(LEN(' + QUOTENAME(@refCod) + N')) = MAX(LEN(' + QUOTENAME(@refCod) + N'))'
+          + N' THEN MAX(LEN(' + QUOTENAME(@refCod) + N')) END FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@refCod) + N' <> ''''';
+        EXEC sp_executesql @sql, N'@d int OUTPUT', @digitos OUTPUT;
+      END
       SET @chaves = @chaves + N';#' + @fkCol + N':' + OBJECT_SCHEMA_NAME(@refObj) + N'.' + OBJECT_NAME(@refObj)
         + N':' + @refId + N':' + @refCod + N':' + ISNULL(CAST(@digitos AS nvarchar(10)), N'');
     END
-    FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId, @refCod;
+    FETCH NEXT FROM fkp INTO @fkCol, @refObj, @refId;
   END
   CLOSE fkp;
   DEALLOCATE fkp;
@@ -1204,8 +1243,8 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
           format('SELECT count(*) AS n FROM (SELECT 1 FROM %s p WHERE NOT EXISTS (SELECT 1 FROM %s f WHERE f.%I = p.%I) LIMIT 1) x',
                  con.confrelid::regclass, con.conrelid::regclass, a.attname, r.attname), false, true, '')))[1]::text::int = 0
 ), '') || COALESCE((
-  -- Chaves estrangeiras desta tabela (ex: cest_id -> cest.id) com coluna de código (nome com "cod") na
-  -- tabela de lá: o Migrador busca o ID pelo código. Saem como #coluna:tabela:colunaId:colunaCodigo:digitos.
+  -- Chaves estrangeiras desta tabela (ex: cest_id -> cest.id): o Migrador busca o ID pela coluna de código
+  -- (ou de nome) da tabela de lá. Saem como #coluna:tabela:colunaId:colunaCodigo:digitos.
   SELECT string_agg(';#' || a.attname || ':' || n.nspname || '.' || c.relname || ':' || r.attname || ':' || k.attname || ':' || COALESCE((xpath('/row/d/text()', query_to_xml(
       format('SELECT CASE WHEN min(length(%1$I)) = max(length(%1$I)) AND bool_and(%1$I ~ ''^[0-9]+$'') THEN max(length(%1$I)) END AS d FROM %2$s WHERE %1$I <> ''''',
              k.attname, con.confrelid::regclass), false, true, '')))[1]::text, ''), '')
@@ -1215,10 +1254,19 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
   JOIN pg_attribute r ON r.attrelid = con.confrelid AND r.attnum = con.confkey[1]
   JOIN LATERAL (
+    -- coluna de código: com "cod" e só números; senão a de nome; senão a de descrição
     SELECT x.attname FROM pg_attribute x
     WHERE x.attrelid = con.confrelid AND x.attnum > 0 AND NOT x.attisdropped AND x.attnum <> r.attnum
-      AND x.atttypid IN ('varchar'::regtype, 'bpchar'::regtype, 'text'::regtype) AND x.attname ILIKE '%cod%'
-    ORDER BY x.attnum LIMIT 1
+      AND x.atttypid IN ('varchar'::regtype, 'bpchar'::regtype, 'text'::regtype)
+      AND (x.attname ILIKE '%cod%' OR x.attname ILIKE '%nome%' OR x.attname ILIKE '%desc%')
+    ORDER BY CASE
+        WHEN x.attname ILIKE '%cod%' AND (xpath('/row/n/text()', query_to_xml(
+          format('SELECT count(*) AS n FROM (SELECT 1 FROM %s WHERE %I !~ ''^[0-9]*$'' LIMIT 1) z', con.confrelid::regclass, x.attname),
+          false, true, '')))[1]::text::int = 0 THEN 4
+        WHEN x.attname ILIKE '%nome%' THEN 3
+        WHEN x.attname ILIKE '%desc%' THEN 2
+        ELSE 1 END DESC, x.attnum
+    LIMIT 1
   ) k ON true
   WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
     AND con.conrelid = to_regclass(${regclass}) AND con.confrelid <> con.conrelid

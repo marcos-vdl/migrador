@@ -189,3 +189,24 @@ test('script de consulta traz chaves estrangeiras com código e tabelas filhas p
   assert.deepEqual(lerChavesColadas(texto), { cest_id: { tabela: 'migrador_teste.cest2', campoId: 'ces_id', campoCodigo: 'ces_codigo', digitos: 7 } });
   assert.match(texto, /;&migrador_teste\.barras3:prod_id:codigo\/character varying\(20\)$/);
 });
+
+test('no banco de verdade: busca que não acha mantém o valor e "a planilha substitui" troca o código de barras', opcoes, async () => {
+  await cliente.query(`CREATE TABLE migrador_teste.cest4 (id serial PRIMARY KEY, codigo varchar(10));
+    INSERT INTO migrador_teste.cest4 (codigo) VALUES ('0100100');
+    CREATE TABLE migrador_teste.prod4 (id int PRIMARY KEY, nome text, cest_id int REFERENCES migrador_teste.cest4(id));
+    INSERT INTO migrador_teste.prod4 VALUES (1, 'antigo', 1);
+    CREATE TABLE migrador_teste.barras4 (id serial PRIMARY KEY, prod_id int NOT NULL REFERENCES migrador_teste.prod4(id), codigo varchar(20));
+    INSERT INTO migrador_teste.barras4 (prod_id, codigo) VALUES (1, '7908305638085');`);
+  await rodar([{ id: 1, nome: 'novo', cest: '9999999', ean: '9780201379624' }], {
+    nomeTabela: 'migrador_teste.prod4', modo: 'inserir', aoErro: 'continuar',
+    mapeamento: {
+      cest: { tipo: 'busca', coluna: 'cest_id', tabela: 'migrador_teste.cest4', campoCodigo: 'codigo', campoId: 'id' },
+      ean: { tipo: 'extra', tabela: 'migrador_teste.barras4', coluna: 'codigo' }
+    },
+    extras: { 'migrador_teste.barras4': { vinculo: 'prod_id', substituir: true } }
+  });
+  const p = await cliente.query('SELECT nome, cest_id FROM migrador_teste.prod4');
+  assert.deepEqual(p.rows, [{ nome: 'novo', cest_id: 1 }]);
+  const b = await cliente.query('SELECT codigo FROM migrador_teste.barras4 ORDER BY id');
+  assert.deepEqual(b.rows, [{ codigo: '9780201379624' }]);
+});

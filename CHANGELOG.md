@@ -2,6 +2,13 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.3.1
+
+- Busca de ID que não acha o código (ou célula vazia) não apaga mais o valor que o cadastro já tem; em cadastro novo, fica vazio.
+- Escolha da coluna de código na outra tabela: a com "cod" e só números (ex: `ncmCodigoNCM`, e não `ncmCodigoCript`); senão a de nome (ex: `fabNome`). Fabricante → `proFab` passa a funcionar.
+- A sugestão reconhece a chave estrangeira também pelo nome da tabela (Fabricante → `fabricante`).
+- Tabela filha (ex: `codBarras`): nova caixa "a planilha substitui os que o registro já tem", marcada por padrão. Troca o código antigo pelo da planilha, só quando a célula tem valor.
+
 ## 1.3.0
 
 - O script de consulta (SQL Server e PostgreSQL) também traz as chaves estrangeiras da tabela. Ligar uma coluna a uma delas (ex: CEST → `proCestId`) já busca o ID pelo código na outra tabela (`proCEST.cesCodigo`, completando os zeros), sem configurar nada. Antes, o código ia direto e dava erro de chave estrangeira.
