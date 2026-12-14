@@ -2,6 +2,19 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.3.3
+
+- Abas por tipo de cadastro: 👥 Clientes, 📦 Produtos, 💰 Contas e ⚙️ Outros. Cada aba lembra a última configuração (tabela, banco, modo, estrutura colada, outras tabelas, mapeamento escolhido, colunas desmarcadas e regras), mesmo depois de fechar o app. "Outros" funciona igual à tela de antes.
+- Regras (tags) de cada aba, para ligar ou desligar:
+  - Clientes: CPF/CNPJ só números (repõe o zero que o Excel tira), CEP só números, telefone só números, nome em maiúsculas.
+  - Produtos: código de barras da planilha substitui o que o produto já tem, NCM e CEST completam zeros à esquerda, unidade em maiúsculas, descrição em maiúsculas.
+  - Contas: CPF/CNPJ só números, valores sempre positivos.
+- Nova transformação "absoluto" (tira o sinal de menos).
+- Na busca do mapeamento, colunas desativadas (`zzz_...`) aparecem no fim da lista.
+- "Apenas Inserir" passa a ser o modo padrão.
+- "Criar do zero" com a estrutura colada (a tabela já existe no banco) pede confirmação antes de gerar o script, avisando que ele apaga a tabela e os dados.
+- O script de "Criar do zero" avisa no cabeçalho que apaga a tabela.
+
 ## 1.3.2
 
 - Coluna de código da outra tabela: basta a grande maioria dos valores ser número (amostra de 1.000 linhas), e colunas com "cript", "hash" ou "senha" no nome nunca entram. O NCM passa a ser buscado por `ncmCodigoNCM` mesmo com alguns códigos diferentes na tabela.

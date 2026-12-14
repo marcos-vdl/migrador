@@ -26,6 +26,58 @@
 
   let sqlCompletoAtual = '';
 
+  // ------------------------------------------------------------------
+  // ABAS POR TIPO DE CADASTRO
+  // Todas usam o mesmo gerador; o que muda é a configuração lembrada e as regras (tags).
+  // Uma tag com "colunas" aplica a transformação às colunas de destino cujo nome bate.
+  // ------------------------------------------------------------------
+  const ABAS = {
+    clientes: {
+      nome: '👥 Clientes', tabela: 'cliente',
+      tags: [
+        { id: 'cpf', texto: 'CPF/CNPJ só números (repõe o zero que o Excel tira)', padrao: true, colunas: /cpf|cnpj|cgc/i, transformar: 'cpfcnpj' },
+        { id: 'cep', texto: 'CEP só números', padrao: true, colunas: /cep/i, transformar: 'digitos' },
+        { id: 'fone', texto: 'Telefone só números', padrao: false, colunas: /fone|celular|telefone|whats|fax/i, transformar: 'digitos' },
+        { id: 'nome', texto: 'Nome em MAIÚSCULAS', padrao: false, colunas: /nome|fantasia|razao/i, transformar: 'maiusculo' }
+      ]
+    },
+    produtos: {
+      nome: '📦 Produtos', tabela: 'produto',
+      tags: [
+        { id: 'barras', texto: 'Código de barras da planilha substitui o que o produto já tem', padrao: true },
+        { id: 'zeros', texto: 'NCM e CEST: completar zeros à esquerda', padrao: true },
+        { id: 'un', texto: 'Unidade em MAIÚSCULAS', padrao: true, colunas: /un$|unid/i, transformar: 'maiusculo' },
+        { id: 'desc', texto: 'Descrição em MAIÚSCULAS', padrao: false, colunas: /desc/i, transformar: 'maiusculo' }
+      ]
+    },
+    contas: {
+      nome: '💰 Contas', tabela: 'contas',
+      tags: [
+        { id: 'cpf', texto: 'CPF/CNPJ só números', padrao: true, colunas: /cpf|cnpj|cgc/i, transformar: 'cpfcnpj' },
+        { id: 'positivo', texto: 'Valores sempre positivos (tira o sinal de menos)', padrao: false, colunas: /valor|vlr|total|saldo|juros|multa|desconto/i, transformar: 'absoluto' }
+      ]
+    },
+    outros: { nome: '⚙️ Outros', tabela: 'minha_tabela', tags: [] }
+  };
+  let abaAtual = 'outros';
+  let estadoAbas = {};          // configuração salva de cada aba
+  let escolhasSalvas = {};      // mapeamento lembrado da aba: só o que o usuário escolheu (coluna da planilha -> destino)
+  const escolhasManuais = new Set(); // colunas da planilha cujo destino o usuário escolheu (não é sugestão)
+
+  // Tag ligada na aba atual? Se a aba não tem essa tag, vale o "semTag".
+  function tagLigada(id, semTag) {
+    const def = ABAS[abaAtual].tags.find(t => t.id === id);
+    if (!def) return semTag;
+    const chk = document.querySelector(`#tagsAba input[data-tag="${id}"]`);
+    return chk ? chk.checked : def.padrao;
+  }
+  // Transformação que as tags ligadas aplicam a uma coluna de destino (ex: cliCpfCgc -> 'cpfcnpj').
+  function transformacaoDasTags(colunaDestino) {
+    if (!colunaDestino) return null;
+    const tag = ABAS[abaAtual].tags.find(t => t.colunas && t.transformar && t.colunas.test(colunaDestino) && tagLigada(t.id, false));
+    return tag ? tag.transformar : null;
+  }
+
   function limpar(el) { while (el.firstChild) el.removeChild(el.firstChild); }
   const valorTag = (nome) => (document.querySelector(`input[name="${nome}"]:checked`) || {}).value;
 
@@ -230,6 +282,10 @@
       limpar(lista);
       const f = normalizar(filtro || '');
       visiveis = opcoes.filter(o => !f || normalizar(o.texto).includes(f));
+      if (f) { // digitando: colunas desativadas (zzz_...) vão para o fim da lista
+        const fim = visiveis.filter(o => desativada(o.texto));
+        visiveis = visiveis.filter(o => !desativada(o.texto)).concat(fim);
+      }
       if (marcado === -2) marcado = Math.max(0, visiveis.findIndex(o => !o.especial)); // digitando: 1ª coluna que bate
       visiveis.slice(0, 300).forEach((o, i) => {
         const item = document.createElement('div');
@@ -298,7 +354,7 @@
         rotulo.style.cssText = 'font-weight: normal; padding: 0; gap: 4px;';
         const chk = document.createElement('input');
         chk.type = 'checkbox';
-        chk.checked = configMapeamento[origem].substituir !== false;
+        chk.checked = configMapeamento[origem].substituir !== undefined ? configMapeamento[origem].substituir !== false : tagLigada('barras', true);
         chk.addEventListener('change', () => { configMapeamento[origem].substituir = chk.checked; });
         const texto = document.createElement('span');
         texto.textContent = `A planilha substitui os que o registro já tem em ${nomeCurto(tabela)} (só quando a célula tiver valor). Desmarcado: só acrescenta.`;
@@ -340,8 +396,12 @@
     const marcadas = colunasMarcadas();
     const destinos = colunasDestinoColadas();
     // Guarda o que o usuário já escolheu, para não perder ao redesenhar.
-    const escolhidos = {};
-    document.querySelectorAll('.select-mapeamento').forEach(s => { escolhidos[s.dataset.colunaOrigem] = s.dataset.valor; });
+    // Só as escolhas feitas pelo usuário (agora ou da última vez nesta aba) ficam;
+    // o resto é sugerido de novo, de acordo com a estrutura colada.
+    const escolhidos = { ...escolhasSalvas };
+    document.querySelectorAll('.select-mapeamento').forEach(s => {
+      if (escolhasManuais.has(s.dataset.colunaOrigem)) escolhidos[s.dataset.colunaOrigem] = s.dataset.valor;
+    });
     limpar(mapeamentoContainer);
     if (!marcadas.length || !destinos.length) {
       mapeamentoBox.style.display = 'none';
@@ -414,7 +474,10 @@
         }
       }
       let select;
-      const combo = criarCombo(opcoes, inicial, () => {
+      const combo = criarCombo(opcoes, inicial, (valor) => {
+        escolhasManuais.add(origem);
+        escolhasSalvas[origem] = valor;
+        salvarAbaDepois();
         sugeridosParecidos.delete(origem);
         ambiguos.delete(origem);
         const aviso = nome.querySelector('.mapeamento-sugerido');
@@ -521,7 +584,10 @@
         const chave = Object.keys(extras).find(t => t.toLowerCase() === tabela.toLowerCase());
         if (chave) extras[chave].tipos = extras[chave].tipos || (v || f || {}).tipos;
         else if (v) extras[tabela] = { vinculo: v.vinculo, fixos: lerFixos(v.fixos.join(';')), tipos: v.tipos };
-        else if (f) extras[tabela] = { vinculo: f.vinculo, tipos: f.tipos, substituir: (configMapeamento[origem] || {}).substituir !== false };
+        else if (f) {
+          const marcado = (configMapeamento[origem] || {}).substituir;
+          extras[tabela] = { vinculo: f.vinculo, tipos: f.tipos, substituir: marcado !== undefined ? marcado !== false : tagLigada('barras', true) };
+        }
       } else if (fk) {
         mapeamento[origem] = { tipo: 'busca', coluna: s.value, tabela: fk.tabela, campoCodigo: fk.campoCodigo, campoId: fk.campoId,
           digitos: fk.digitos || undefined, ordem: [[fk.campoId, 'asc']], rotulo: origem };
@@ -533,6 +599,21 @@
         const jaTem = Object.keys(extras).some(t => t.toLowerCase() === String(c.tabela || '').toLowerCase());
         if (c.tabela && c.vinculo && !jaTem) extras[c.tabela] = { vinculo: c.vinculo };
       } else if (s.value) mapeamento[origem] = s.value;
+    });
+    // Regras (tags) da aba.
+    const nomesMarcados = colunasMarcadas();
+    nomesMarcados.forEach(origem => {
+      const m = mapeamento[origem];
+      if (m === false) return;
+      if (m && m.tipo === 'busca') {
+        if (!tagLigada('zeros', true)) delete m.digitos; // "completar zeros" desligado
+        return;
+      }
+      const destino = m === undefined ? origem : (typeof m === 'string' ? m : m.coluna);
+      const transformar = transformacaoDasTags(destino);
+      if (!transformar) return;
+      if (m && typeof m === 'object') m.transformar = m.transformar || transformar;
+      else mapeamento[origem] = { tipo: 'coluna', coluna: destino, transformar };
     });
     return { mapeamento, extras };
   }
@@ -567,7 +648,7 @@
           chk.type = 'checkbox';
           chk.className = 'chk-coluna';
           chk.value = coluna;
-          chk.checked = true;
+          chk.checked = !(estadoAbas[abaAtual] && (estadoAbas[abaAtual].desmarcadas || []).includes(coluna));
           const span = document.createElement('span');
           span.textContent = coluna;
           item.append(chk, span);
@@ -575,7 +656,10 @@
         });
         grupoColunas.style.display = 'block';
         atualizarOpcoesColunaChave();
+        const chaveLembrada = estadoAbas[abaAtual] && estadoAbas[abaAtual].chave;
+        if (chaveLembrada && colunasMarcadas().includes(chaveLembrada)) colunaChaveSelect.value = chaveLembrada;
         atualizarMapeamentoColunas();
+        salvarAbaDepois();
       } else {
         grupoColunas.style.display = 'none';
         alert(data.erro || 'Erro ao carregar as colunas.');
@@ -711,6 +795,15 @@
     const colunas = colunasMarcadas();
     if (!fileInput.files[0]) { alert('Escolha uma planilha.'); return; }
     if (!colunas.length) { alert('Selecione ao menos uma coluna para gerar o script SQL.'); return; }
+    // "Criar do zero" apaga a tabela. Se a estrutura foi colada, a tabela já existe no banco: confirma antes.
+    if (modoAtual() === 'criar' && colunasDestinoColadas().length) {
+      const tabela = $('nomeTabela').value || 'minha_tabela';
+      const ok = confirm(`ATENÇÃO: a tabela "${tabela}" já existe no banco (você colou a estrutura dela).\n\n`
+        + '"Criar do zero" APAGA essa tabela e todos os dados dela, e cria outra só com as colunas da planilha.\n\n'
+        + 'Para atualizar os registros que já existem e inserir os novos, cancele e use "Apenas Inserir".\n\n'
+        + 'Quer mesmo gerar o script que apaga a tabela?');
+      if (!ok) return;
+    }
 
     carregando('Gerando script SQL... Por favor, aguarde.');
     btnGerar.disabled = true;
@@ -854,4 +947,161 @@
   $('btnCopiarConsulta').addEventListener('click', () => {
     copiar($('consultaOutput').value, $('btnCopiarConsulta'), 'Erro ao copiar o script de consulta.');
   });
+
+  // ------------------------------------------------------------------
+  // ABAS: salvar, restaurar e trocar
+  // ------------------------------------------------------------------
+  async function lerEstados() {
+    try {
+      if (window.electronAPI && window.electronAPI.lerConfig) return (await window.electronAPI.lerConfig()) || {};
+      return JSON.parse(localStorage.getItem('migrador-abas') || '{}');
+    } catch { return {}; }
+  }
+  function gravarEstados() {
+    try {
+      if (window.electronAPI && window.electronAPI.salvarConfig) window.electronAPI.salvarConfig(estadoAbas);
+      else localStorage.setItem('migrador-abas', JSON.stringify(estadoAbas));
+    } catch { /* sem onde salvar: segue sem lembrar */ }
+  }
+
+  // Fotografia da configuração da aba atual.
+  function capturarEstado() {
+    const anterior = estadoAbas[abaAtual] || {};
+    const temPlanilha = document.querySelectorAll('.chk-coluna').length > 0;
+    const escolhas = { ...escolhasSalvas };
+    document.querySelectorAll('.select-mapeamento').forEach(el => {
+      if (escolhasManuais.has(el.dataset.colunaOrigem)) escolhas[el.dataset.colunaOrigem] = el.dataset.valor || '';
+    });
+    const tags = {};
+    document.querySelectorAll('#tagsAba input[data-tag]').forEach(c => { tags[c.dataset.tag] = c.checked; });
+    return {
+      nomeTabela: $('nomeTabela').value,
+      banco: $('bancoDados').value,
+      modo: modoAtual(),
+      desfazer: desfazerTudo.checked,
+      formato: valorTag('formatoNumero') || 'br',
+      estrutura: estruturaColada.value,
+      vinculos: [...document.querySelectorAll('.vinculo-linha')].map(l => ({
+        tabela: l.querySelector('.vinculo-tabela').value,
+        vinculo: l.querySelector('.vinculo-coluna').value,
+        fixos: l.querySelector('.vinculo-fixos').value,
+        auto: l.dataset.auto === '1'
+      })),
+      escolhas,
+      config: JSON.parse(JSON.stringify(configMapeamento)),
+      desmarcadas: temPlanilha ? [...document.querySelectorAll('.chk-coluna')].filter(c => !c.checked).map(c => c.value) : (anterior.desmarcadas || []),
+      chave: (temPlanilha ? colunaChaveSelect.value : '') || anterior.chave || '',
+      tags
+    };
+  }
+
+  let esperaSalvar = null;
+  function salvarAbaDepois() {
+    clearTimeout(esperaSalvar);
+    esperaSalvar = setTimeout(() => {
+      estadoAbas[abaAtual] = capturarEstado();
+      estadoAbas._ultima = abaAtual;
+      gravarEstados();
+    }, 400);
+  }
+
+  function desenharTags() {
+    const caixa = $('tagsAba');
+    limpar(caixa);
+    const defs = ABAS[abaAtual].tags;
+    if (!defs.length) return;
+    const rotulo = document.createElement('span');
+    rotulo.className = 'rotulo-tags';
+    rotulo.textContent = `Regras de ${ABAS[abaAtual].nome.replace(/^\S+\s/, '')}:`;
+    caixa.appendChild(rotulo);
+    const salvas = (estadoAbas[abaAtual] && estadoAbas[abaAtual].tags) || {};
+    defs.forEach(t => {
+      const item = document.createElement('label');
+      item.className = 'win98-chk-item config-chk';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.dataset.tag = t.id;
+      chk.checked = salvas[t.id] !== undefined ? salvas[t.id] : t.padrao;
+      chk.addEventListener('change', () => { atualizarMapeamentoColunas(); salvarAbaDepois(); });
+      const span = document.createElement('span');
+      span.textContent = t.texto;
+      item.append(chk, span);
+      caixa.appendChild(item);
+    });
+  }
+
+  // Coloca na tela a configuração lembrada da aba (ou a padrão, na primeira vez).
+  function aplicarEstado() {
+    const e = estadoAbas[abaAtual] || {};
+    $('nomeTabela').value = e.nomeTabela || ABAS[abaAtual].tabela;
+    $('bancoDados').value = e.banco || 'sqlserver';
+    const modo = document.querySelector(`input[name="modoMigracao"][value="${e.modo || 'inserir'}"]`);
+    if (modo) modo.checked = true;
+    desfazerTudo.checked = !!e.desfazer;
+    const formato = document.querySelector(`input[name="formatoNumero"][value="${e.formato || 'br'}"]`);
+    if (formato) formato.checked = true;
+    estruturaColada.value = e.estrutura || '';
+
+    // Planilha e resultado são de cada migração: começam vazios ao trocar de aba.
+    fileInput.value = '';
+    limpar(containerColunas);
+    limpar(mapeamentoContainer);
+    grupoColunas.style.display = 'none';
+    grupoAba.style.display = 'none';
+    mapeamentoBox.style.display = 'none';
+    resultadoDiv.style.display = 'none';
+    $('consultaResultado').style.display = 'none';
+
+    limpar($('vinculosContainer'));
+    $('vinculosDetectados').textContent = '';
+    (e.vinculos || []).forEach(v => adicionarVinculo(v));
+    Object.keys(configMapeamento).forEach(k => delete configMapeamento[k]);
+    Object.assign(configMapeamento, e.config || {});
+    escolhasSalvas = { ...(e.escolhas || {}) };
+    escolhasManuais.clear();
+    Object.keys(escolhasSalvas).forEach(k => escolhasManuais.add(k));
+    sugeridosParecidos.clear();
+    ambiguos.clear();
+
+    document.querySelectorAll('.aba-tipo').forEach(b => {
+      const ativa = b.dataset.aba === abaAtual;
+      b.classList.toggle('ativa', ativa);
+      b.setAttribute('aria-selected', String(ativa));
+    });
+    desenharTags();
+    atualizarOpcoesDoModo();
+  }
+
+  function trocarAba(nova) {
+    if (nova === abaAtual || !ABAS[nova]) return;
+    clearTimeout(esperaSalvar);
+    estadoAbas[abaAtual] = capturarEstado();
+    abaAtual = nova;
+    estadoAbas._ultima = nova;
+    gravarEstados();
+    aplicarEstado();
+  }
+
+  // Barra de abas
+  Object.entries(ABAS).forEach(([id, def]) => {
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.className = 'aba-tipo';
+    botao.dataset.aba = id;
+    botao.setAttribute('role', 'tab');
+    botao.textContent = def.nome;
+    botao.addEventListener('click', () => trocarAba(id));
+    $('abasTipo').appendChild(botao);
+  });
+
+  // Qualquer mudança no formulário fica lembrada na aba.
+  form.addEventListener('change', salvarAbaDepois);
+  form.addEventListener('input', salvarAbaDepois);
+  $('vinculosContainer').addEventListener('click', () => salvarAbaDepois());
+
+  (async () => {
+    estadoAbas = await lerEstados();
+    abaAtual = ABAS[estadoAbas._ultima] ? estadoAbas._ultima : 'clientes';
+    aplicarEstado();
+  })();
 })();

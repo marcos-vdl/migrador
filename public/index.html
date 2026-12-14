@@ -396,6 +396,20 @@
     .tag-pequena input:focus-visible + span { outline: 1px dotted #000; outline-offset: -4px; }
 
     .linha-config { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    #tagsAba { gap: 6px 14px; }
+    #tagsAba:empty { display: none; }
+    #tagsAba .rotulo-tags { font-size: 11px; font-weight: bold; color: #000080; }
+
+    /* Abas por tipo de cadastro (estilo Windows 98) */
+    .abas-tipo { display: flex; gap: 2px; margin: 4px 0 0 0; padding-left: 4px; position: relative; z-index: 1; }
+    .aba-tipo {
+      padding: 5px 14px 4px; font-size: 12px; font-weight: bold; cursor: pointer; background: #c0c0c0; color: #000;
+      border: 2px solid; border-color: #fff #404040 transparent #fff; border-bottom: none; margin-top: 3px;
+      font-family: inherit;
+    }
+    .aba-tipo.ativa { background: #d4d0c8; margin-top: 0; padding-bottom: 7px; position: relative; top: 2px; color: #000080; }
+    .aba-tipo:focus-visible { outline: 1px dotted #000; outline-offset: -4px; }
+    #migradorForm { border-top: 2px solid #fff; padding-top: 12px; }
     .config-chk { font-weight: normal; margin: 0; padding: 4px 8px; font-size: 12px; }
     .config-chk:hover { background: transparent; color: #000; }
 
@@ -451,6 +465,9 @@
     <h1>Migrador de Planilhas para SQL</h1>
     <p class="subtitulo">Envie sua planilha (.xlsx, .xls ou .csv) para gerar automaticamente o script SQL de migração.</p>
 
+    <!-- Abas por tipo de cadastro: cada uma lembra a última configuração e tem as suas regras (tags) -->
+    <div class="abas-tipo" id="abasTipo" role="tablist" aria-label="Tipo de cadastro"></div>
+
     <form id="migradorForm">
       <div class="form-group">
         <label for="planilha">Arquivo da Planilha (.xlsx, .xls, .csv)</label>
@@ -475,6 +492,7 @@
           </label>
         </div>
         <div class="chave-pk-hint">Números: como estão escritos na planilha (texto ou CSV). <span id="aoErroDica"></span></div>
+        <div class="linha-config" id="tagsAba" style="margin-top: 8px;"></div>
       </div>
 
       <!-- PAINEL DE SELEÇÃO DE COLUNAS (Carregado dinamicamente) -->
@@ -559,7 +577,7 @@
         <div class="tags-group">
           
           <div class="tag-option">
-            <input type="radio" id="modoCriar" name="modoMigracao" value="criar" checked>
+            <input type="radio" id="modoCriar" name="modoMigracao" value="criar">
             <label for="modoCriar" class="tag-label">
               <span class="tag-title">✨ Criar do Zero</span>
               <span class="tag-desc">Recria a estrutura da tabela e insere todos os dados.</span>
@@ -567,7 +585,7 @@
           </div>
 
           <div class="tag-option">
-            <input type="radio" id="modoInserir" name="modoMigracao" value="inserir">
+            <input type="radio" id="modoInserir" name="modoMigracao" value="inserir" checked>
             <label for="modoInserir" class="tag-label">
               <span class="tag-title">➕ Apenas Inserir</span>
               <span class="tag-desc">Preserva os registros atuais e insere os novos (UPSERT).</span>

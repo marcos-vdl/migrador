@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizar: () => ipcRenderer.send('janela-maximizar'),
   fechar: () => ipcRenderer.send('janela-fechar'),
   copiarTexto: (texto) => ipcRenderer.invoke('copiar-texto', String(texto)),
+  lerConfig: () => ipcRenderer.invoke('config-ler'),
+  salvarConfig: (dados) => ipcRenderer.invoke('config-salvar', dados),
 
   // Atualização automática (veja atualizacao.js)
   verificarAtualizacao: () => ipcRenderer.send('atualizacao-verificar'),

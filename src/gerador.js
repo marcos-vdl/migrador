@@ -344,7 +344,7 @@ function inferirTipoColuna(valores, banco, { formato = 'br', chavePrimaria = fal
 // TRANSFORMAÇÕES, BUSCAS DE ID E TABELAS EXTRAS
 // ------------------------------------------------------------------
 
-const TRANSFORMACOES = ['texto', 'aparar', 'maiusculo', 'digitos', 'cpfcnpj', 'pfpj'];
+const TRANSFORMACOES = ['texto', 'aparar', 'maiusculo', 'digitos', 'cpfcnpj', 'pfpj', 'absoluto'];
 const TRANSFORMACOES_TEXTO = ['texto', 'aparar', 'maiusculo', 'digitos', 'cpfcnpj'];
 
 const vazio = (v) => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
@@ -374,6 +374,10 @@ function transformarValor(val, transformar) {
     case 'maiusculo': return texto.trim().toUpperCase();
     case 'digitos': return texto.replace(/\D/g, '') || null;
     case 'cpfcnpj': return digitosCpfCnpj(texto) || null;
+    case 'absoluto': { // valor sempre positivo (ex: conta lançada com sinal de menos)
+      if (typeof val === 'number') return Math.abs(val);
+      return texto.trim().replace(/^-\s*/, '').replace(/^\((.*)\)$/, '$1');
+    }
     case 'pfpj': { // 1 = pessoa jurídica (CNPJ), 0 = pessoa física (CPF)
       const d = digitosCpfCnpj(texto);
       return d ? (d.length > 11 ? 1 : 0) : null;
@@ -713,6 +717,10 @@ function gerarSqlScript(linhas, cfg = {}) {
     L.push('-- Código não encontrado na busca: o campo fica vazio e o aviso sai nas mensagens do banco.');
   }
   L.push(`-- Registros: ${linhas.length}`);
+  if (modo === 'criar') {
+    L.push(`-- ATENÇÃO: este script APAGA a tabela ${tabela} (DROP TABLE) e todos os dados dela, e cria`);
+    L.push('-- outra só com as colunas da planilha. Para atualizar uma tabela que já existe, use "Apenas inserir".');
+  }
   L.push('--');
 
   if (aoErro === 'continuar') {

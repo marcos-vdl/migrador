@@ -228,3 +228,14 @@ test('Substituir no SQL Server confere antes se outras tabelas (ex: vendas) apon
   assert.ok(s.indexOf('Substituir cancelado') < s.indexOf('DELETE FROM [dbo].[codBarras] WHERE [cdbIdProd] IN'));
   assert.ok(s.indexOf('BEGIN TRANSACTION') < s.indexOf('DECLARE @mig_ref'));
 });
+
+test('transformação "absoluto": valor sempre positivo', () => {
+  assert.equal(g.transformarValor(-150.5, 'absoluto'), 150.5);
+  assert.equal(g.transformarValor('-1.234,56', 'absoluto'), '1.234,56');
+  assert.equal(g.transformarValor('(80,00)', 'absoluto'), '80,00');
+  const r = g.gerarSqlScript([{ id: 1, valor: '-1.234,56' }], {
+    nomeTabela: 'conta', banco: 'sqlserver', modo: 'inserir',
+    mapeamento: { valor: { tipo: 'coluna', coluna: 'valor', transformar: 'absoluto' } }, tiposReais: { id: 'int', valor: 'decimal(18,2)' }
+  });
+  assert.match(r.sqlCompleto, /\[valor\] = 1234\.56/);
+});

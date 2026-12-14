@@ -1,6 +1,7 @@
 // Processo principal do Electron: cria as janelas e sobe o backend local.
 const { app, BrowserWindow, shell, ipcMain, dialog, clipboard } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { iniciarServidor, HOST } = require('./server.js');
 const { configurarAtualizacoes } = require('./atualizacao.js');
 
@@ -95,6 +96,25 @@ function registrarControlesDeJanela() {
     if (!daJanelaPrincipal(e) || typeof texto !== 'string' || texto.length > 50 * 1024 * 1024) return false;
     clipboard.writeText(texto);
     return true;
+  });
+
+  // Configuração de cada aba (Clientes, Produtos...): fica num arquivo na pasta de dados do app,
+  // então não se perde ao atualizar o Migrador nem se a porta do servidor mudar.
+  const arquivoConfig = () => path.join(app.getPath('userData'), 'abas.json');
+  ipcMain.handle('config-ler', (e) => {
+    if (!daJanelaPrincipal(e)) return null;
+    try { return JSON.parse(fs.readFileSync(arquivoConfig(), 'utf8')); } catch { return null; }
+  });
+  ipcMain.handle('config-salvar', (e, dados) => {
+    if (!daJanelaPrincipal(e) || !dados || typeof dados !== 'object') return false;
+    const texto = JSON.stringify(dados);
+    if (texto.length > 5 * 1024 * 1024) return false;
+    try {
+      const temp = arquivoConfig() + '.tmp';
+      fs.writeFileSync(temp, texto, 'utf8');
+      fs.renameSync(temp, arquivoConfig()); // troca de uma vez: não deixa o arquivo pela metade
+      return true;
+    } catch { return false; }
   });
 }
 
