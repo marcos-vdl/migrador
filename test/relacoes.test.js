@@ -28,7 +28,11 @@ test('busca de ID: CEST vira subconsulta, com zero à esquerda e aviso se não a
   });
   assert.match(r.sqlCompleto, /\[proCestId\] = COALESCE\(\(SELECT TOP 1 \[cesId\] FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\), \[proCestId\]\)/);
   assert.match(r.sqlCompleto, /WHERE \[cesCodigo\] = N'0100200'/);
-  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[proCEST\] WHERE \[cesCodigo\] = N'0100100'\) PRINT N'Linha 2 da planilha: CEST "0100100" não existe em proCEST \(cadastro existente fica como estava; novo fica vazio\)\.';/);
+  // Códigos não encontrados: uma consulta só no início do bloco (não um IF/PRINT por linha).
+  assert.match(r.sqlCompleto, /SELECT v\.linha AS \[Linha da planilha\], CASE v\.k WHEN 1 THEN N'CEST' END AS \[Coluna\]/);
+  assert.match(r.sqlCompleto, /\(2, 1, N'0100100'\),\n\(3, 1, N'0100200'\)\n\) v\(linha, k, codigo\)/);
+  assert.match(r.sqlCompleto, /WHERE \(v\.k = 1 AND NOT EXISTS \(SELECT 1 FROM \[proCEST\] x WHERE x\.\[cesCodigo\] = v\.codigo\)\)/);
+  assert.ok(!r.sqlCompleto.includes('PRINT N\'Linha 2 da planilha: CEST'));
   // Linha 4 (CEST vazio): NULL e nenhum aviso.
   assert.ok(!r.sqlCompleto.includes('Linha 4 da planilha: CEST'));
   assert.match(r.sqlCompleto, /-- Busca de ID: cest -> proCestId \(proCEST\.cesCodigo\)/);
@@ -50,12 +54,12 @@ test('gravar em outra tabela: código de barras entra em codBarras ligado pela c
     mapeamento: { id: 'proId', nome: 'proDescricao', ean: { tipo: 'extra', tabela: 'codBarras', coluna: 'cdbCodigo', transformar: 'texto' } },
     extras: { codBarras: { vinculo: 'cdbIdProd' } }
   });
-  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[codBarras\] WHERE \[cdbIdProd\] = 10 AND \[cdbCodigo\] = N'7891234567895'\)\n {4}INSERT INTO \[codBarras\] \(\[cdbIdProd\], \[cdbCodigo\]\) VALUES \(10, N'7891234567895'\);/);
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[codBarras\] WHERE \[cdbIdProd\] = 10 AND \[cdbCodigo\] = N'7891234567895'\)\n {2}INSERT INTO \[codBarras\] \(\[cdbIdProd\], \[cdbCodigo\]\) VALUES \(10, N'7891234567895'\);/);
   // Linha sem código de barras não grava nada; "111; 222" vira dois registros.
   assert.equal(contar(r.sqlCompleto, 'INSERT INTO [codBarras]'), 3);
   assert.match(r.sqlCompleto, /VALUES \(12, N'222'\)/);
   // Com tabela extra, a linha inteira é uma transação: ou entra tudo, ou nada.
-  assert.match(r.sqlCompleto, /BEGIN TRY\n {2}BEGIN TRANSACTION;/);
+  assert.match(r.sqlCompleto, /BEGIN TRY BEGIN TRANSACTION;\n/);
   assert.match(r.sqlCompleto, /IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;/);
   assert.match(r.sqlCompleto, /-- Grava também em: codBarras \(cdbCodigo\)/);
 });
@@ -120,7 +124,7 @@ test('vínculo com valor fixo: cliente_empresa (cliId, empId = 1) para cada linh
     mapeamento: { id: 'cliId', nome: 'cliNome' },
     extras: { cliente_empresa: { vinculo: 'cliId', fixos: { empId: '1' }, sempre: true } }
   });
-  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[cliente_empresa\] WHERE \[cliId\] = 10034 AND \[empId\] = 1\)\n {4}INSERT INTO \[cliente_empresa\] \(\[cliId\], \[empId\]\) VALUES \(10034, 1\);/);
+  assert.match(r.sqlCompleto, /IF NOT EXISTS \(SELECT 1 FROM \[cliente_empresa\] WHERE \[cliId\] = 10034 AND \[empId\] = 1\)\n {2}INSERT INTO \[cliente_empresa\] \(\[cliId\], \[empId\]\) VALUES \(10034, 1\);/);
   assert.equal(contar(r.sqlCompleto, 'INSERT INTO [cliente_empresa]'), 2);
   assert.match(r.sqlCompleto, /-- Grava também em: cliente_empresa/);
 });
@@ -148,7 +152,7 @@ test('script de consulta do SQL Server também procura as tabelas de vínculo', 
   assert.match(ss, /sys\.foreign_keys/);
   assert.match(ss, /CASE WHEN EXISTS \(SELECT 1 FROM ' \+ @nomePai \+ N' p WHERE NOT EXISTS/); // para no primeiro sem vínculo
   assert.match(ss, /sys\.partitions/); // pula pela contagem de linhas as tabelas menores
-  assert.match(ss, /SELECT @estrutura \+ @vinculos \+ @chaves \+ ISNULL\(@filhas, N''\) AS estrutura;$/);
+  assert.match(ss, /SELECT @estrutura \+ @vinculos \+ @chaves \+ ISNULL\(@filhas, N''\)\n {2}\+ N';!' \+ ISNULL\(\(SELECT TOP 1 name FROM sys\.identity_columns WHERE object_id = @obj\), N''\) AS estrutura;$/);
   assert.ok(!ss.includes('STRING_AGG'));
 });
 
@@ -158,9 +162,18 @@ test('texto maior que a coluna é cortado, com aviso (evita "dados seriam trunca
     mapeamento: { id: 'proId', tipo: 'proTipo', nome: 'proDescricao' },
     tiposReais: { proId: 'int', proTipo: 'varchar(1)', proDescricao: 'varchar(100)' }
   });
+  // "00 - Descrição" que não cabe: fica só o código (sem os zeros que não cabem), com um aviso geral.
   assert.match(r.sqlCompleto, /\[proTipo\] = N'0'/);
-  assert.equal(r.totalAvisos, 1);
-  assert.deepEqual(r.avisos[0], { linha: 2, coluna: 'tipo', valor: '00 - Mercadoria para Revenda', motivo: 'maior que a coluna (1 caracteres): foi cortado' });
+  assert.equal(r.totalAvisos, 0);
+  assert.match(r.sqlCompleto, /-- AVISO: tipo: ficou só o código antes do " - " em 1 linha\(s\)/);
+  // Texto comum que não cabe: cortado, com aviso na lista.
+  const c = g.gerarSqlScript([{ id: 1, nome: 'abcdef' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', mapeamento: { id: 'proId', nome: 'proDescricao' }, tiposReais: { proId: 'int', proDescricao: 'varchar(3)' }
+  });
+  assert.match(c.sqlCompleto, /\[proDescricao\] = N'abc'/);
+  assert.deepEqual(c.avisos[0], { linha: 2, coluna: 'nome', valor: 'abcdef', motivo: 'maior que a coluna (3 caracteres): foi cortado' });
+  assert.equal(g.formatarValor('101 - Tributada', 'sqlserver', 'varchar(3)').sql, "N'101'");
+  assert.equal(g.formatarValor('07 - Material', 'sqlserver', 'varchar(1)').sql, "N'7'");
   // nvarchar(max) e text não têm limite
   assert.equal(g.formatarValor('x'.repeat(5000), 'sqlserver', 'nvarchar(max)').aviso, undefined);
 });
@@ -238,4 +251,48 @@ test('transformação "absoluto": valor sempre positivo', () => {
     mapeamento: { valor: { tipo: 'coluna', coluna: 'valor', transformar: 'absoluto' } }, tiposReais: { id: 'int', valor: 'decimal(18,2)' }
   });
   assert.match(r.sqlCompleto, /\[valor\] = 1234\.56/);
+});
+
+test('chave em tabela de vínculo (SQL Server): acha o produto pelo código em produto_empresa', () => {
+  const r = g.gerarSqlScript([{ CODIGO: 1383, DESCRICAO: 'LUVA', ESTOQUE: 323 }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar', colunaChave: 'CODIGO', identidade: 'proId',
+    tiposReais: { proId: 'int', proDescricao: 'varchar(100)' },
+    mapeamento: {
+      CODIGO: { tipo: 'extra', tabela: 'dbo.produto_empresa', coluna: 'proCodigo' },
+      DESCRICAO: 'proDescricao',
+      ESTOQUE: { tipo: 'extra', tabela: 'dbo.produto_empresa', coluna: 'proEstoqueAtual' }
+    },
+    extras: { 'dbo.produto_empresa': { vinculo: 'proId', fixos: { empId: '1' }, sempre: true, tipos: { proCodigo: 'varchar(20)', empId: 'int', proEstoqueAtual: 'decimal(18,5)' } } }
+  });
+  const s = r.sqlCompleto;
+  assert.match(s, /IF EXISTS \(SELECT 1 FROM \[dbo\]\.\[produto_empresa\] WHERE \[proCodigo\] = N'1383' AND \[empId\] = 1\)\n {2}UPDATE \[produto\] SET \[proDescricao\] = N'LUVA' WHERE \[proId\] = \(SELECT TOP 1 \[proId\] FROM \[dbo\]\.\[produto_empresa\] WHERE \[proCodigo\] = N'1383' AND \[empId\] = 1\);/);
+  assert.match(s, /INSERT INTO \[produto\] \(\[proDescricao\]\) VALUES \(N'LUVA'\);\n {2}INSERT INTO \[dbo\]\.\[produto_empresa\] \(\[proId\], \[empId\], \[proCodigo\]\) VALUES \(SCOPE_IDENTITY\(\), 1, N'1383'\);/);
+  assert.match(s, /UPDATE \[dbo\]\.\[produto_empresa\] SET \[proEstoqueAtual\] = 323 WHERE \[proCodigo\] = N'1383' AND \[empId\] = 1;/);
+  assert.match(s, /BEGIN TRY BEGIN TRANSACTION;/);
+  assert.match(s, /-- Coluna chave: CODIGO -> dbo\.produto_empresa\.proCodigo/);
+  // Resultado antigo do script de consulta (não diz se proId é IDENTITY): decide na hora.
+  const antigo = g.gerarSqlScript([{ CODIGO: 1, DESCRICAO: 'X' }], {
+    nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', colunaChave: 'CODIGO',
+    mapeamento: { CODIGO: { tipo: 'extra', tabela: 'produto_empresa', coluna: 'proCodigo' }, DESCRICAO: 'proDescricao' },
+    extras: { produto_empresa: { vinculo: 'proId', fixos: { empId: '1' }, sempre: true } }
+  });
+  assert.match(antigo.sqlCompleto, /IF COLUMNPROPERTY\(OBJECT_ID\(N'\[produto\]'\), N'proId', 'IsIdentity'\) = 1/);
+  assert.match(antigo.sqlCompleto, /VALUES \(\(SELECT ISNULL\(MAX\(\[proId\]\), 0\) \+ 1 FROM \[produto\]\), N'X'\)/);
+});
+
+test('coluna chave muito repetida (ex: UN) para com erro claro', () => {
+  const linhas = [1, 2, 3, 4].map(i => ({ cod: i, un: 'UN' }));
+  assert.throws(() => g.gerarSqlScript(linhas, { nomeTabela: 'produto', banco: 'sqlserver', modo: 'inserir', colunaChave: 'un' }),
+    /A coluna chave "un" se repete muito na planilha \(ex: "un" em 4 linhas\)/);
+  const r = g.gerarSqlScript([{ cod: 1 }, { cod: 1 }, { cod: 2 }], { nomeTabela: 'p', banco: 'sqlserver', modo: 'inserir', colunaChave: 'cod' });
+  assert.match(r.sqlCompleto, /-- AVISO: A coluna chave "cod" tem valores repetidos/);
+});
+
+test('script grande é dividido também pelo tamanho, para não travar o editor', () => {
+  const linhas = Array.from({ length: 400 }, (_, i) => ({ id: i + 1, texto: 'x'.repeat(2000) }));
+  const r = g.gerarSqlScript(linhas, { nomeTabela: 't', banco: 'sqlserver', modo: 'inserir' });
+  assert.ok(r.blocos.length >= 3);
+  for (const b of r.blocos) assert.ok(b.sql.length < 320000);
+  assert.match(r.blocos[1].titulo, /^Bloco 2 de \d+ \(linhas \d+ a \d+ da planilha\)$/);
+  assert.equal(contar(r.sqlCompleto, 'BEGIN TRY'), 400);
 });

@@ -139,7 +139,7 @@ test('IDENTITY_INSERT só liga se a coluna IDENTITY estiver entre as inseridas',
 
 test('"Pular a linha": SQL Server usa TRY/CATCH e PostgreSQL usa bloco DO por linha', () => {
   const ss = g.gerarSqlScript([{ id: 1, n: 'a' }], { nomeTabela: 't', banco: 'sqlserver', modo: 'inserir', aoErro: 'continuar' });
-  assert.match(ss.sqlCompleto, /BEGIN TRY\n {2}IF EXISTS/);
+  assert.match(ss.sqlCompleto, /BEGIN TRY\nIF EXISTS/);
   assert.match(ss.sqlCompleto, /PRINT N'Linha 2 da planilha: ' \+ ERROR_MESSAGE\(\);/);
 
   const pg = g.gerarSqlScript([{ id: 1, n: 'tem $mig$ no texto' }], { nomeTabela: 't', banco: 'postgres', modo: 'inserir' });

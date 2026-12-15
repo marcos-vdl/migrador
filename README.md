@@ -30,6 +30,7 @@ Aplicativo desktop que transforma planilhas Excel/CSV em scripts SQL prontos par
 - 🧷 No mapeamento, uma coluna também pode:
   - **buscar o ID em outra tabela** pelo código (ex: CEST `0100100` → `proCestId`); se não achar, grava vazio e o banco avisa a linha. Com o script de consulta, ligar a coluna a uma chave estrangeira já faz essa busca sozinho
   - **ser gravada em outra tabela**, ligada pela chave (ex: código de barras em `codBarras`); vários valores na célula separados por `;` viram vários registros, e rodar de novo não duplica
+- 🔑 A **coluna chave** pode estar numa tabela de vínculo (ex: código do produto em `produto_empresa`): o registro é achado por ela, e um novo ganha o próximo ID
 - 🔗 **Gravar também em outras tabelas para cada linha**, com valores fixos (ex: `cliente_empresa` com `cliId` e `empId=1`), sem duplicar. No SQL Server e no PostgreSQL o script de consulta já encontra essas tabelas sozinho
 - ⚙️ Três modos:
   - **Criar do zero**: cria a tabela (com chave primária e os tipos certos) e insere tudo

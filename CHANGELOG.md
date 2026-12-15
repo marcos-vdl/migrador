@@ -2,6 +2,15 @@
 
 A partir da 1.2.0, cada commit no `main` que começa com "Atualização" gera uma versão automaticamente (1.2.1, 1.2.2, … 1.2.9, 1.3.0). As mudanças de cada uma ficam nas [releases do GitHub](https://github.com/marcos-vdl/migrador/releases).
 
+## 1.3.4
+
+- A coluna chave pode estar numa tabela de vínculo (ex: CODIGO → `produto_empresa.proCodigo`). O produto é achado pelo código lá; um novo recebe o próximo ID e a linha no vínculo.
+- Coluna chave que se repete muito na planilha (ex: UN) para com uma mensagem clara, em vez de gerar um script que atualizaria os mesmos registros em toda linha.
+- Script mais leve no SQL Server: os códigos não encontrados (fabricante, NCM...) são conferidos numa consulta só por bloco, que sai como resultado (grade), e cada linha ocupa menos linhas. Os blocos também fecham por tamanho (até ~300 mil caracteres), para o editor do banco não travar.
+- "00 - Mercadoria para Revenda" numa coluna pequena: fica só o código ("00"), com um aviso por coluna em vez de um por linha.
+- Script de consulta: entre duas colunas de código da outra tabela, fica a com mais códigos diferentes (NCM por `ncmCodigoNCM`, e não `ncmCodNaturezaReceita`). Também diz qual coluna é IDENTITY.
+- Sugestão do mapeamento prefere a coluna da tabela principal (DESCRIÇÃO → `proDescricao`, e não a de uma tabela filha).
+
 ## 1.3.3
 
 - Abas por tipo de cadastro: 👥 Clientes, 📦 Produtos, 💰 Contas e ⚙️ Outros. Cada aba lembra a última configuração (tabela, banco, modo, estrutura colada, outras tabelas, mapeamento escolhido, colunas desmarcadas e regras), mesmo depois de fechar o app. "Outros" funciona igual à tela de antes.

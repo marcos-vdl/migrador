@@ -4,7 +4,7 @@ const express = require('express');
 const multer = require('multer');
 const path = require('path');
 const { lerPlanilha, EXTENSOES } = require('./src/planilha');
-const { gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada } = require('./src/gerador');
+const { gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerIdentidadeColada } = require('./src/gerador');
 const { ErroUsuario } = require('./src/erros');
 const { version } = require('./package.json');
 
@@ -83,6 +83,7 @@ app.post('/api/gerar-sql', upload.single('planilha'), (req, res, next) => {
       colunas: lerJson(b.colunasSelecionadas, []),
       colunaChave: b.colunaChave,
       tiposReais: lerEstruturaColada(b.estruturaReal),
+      identidade: lerIdentidadeColada(b.estruturaReal),
       mapeamento: lerJson(b.mapeamentoColunas, {}),
       formatoNumero: b.formatoNumero,
       aoErro: b.aoErro,

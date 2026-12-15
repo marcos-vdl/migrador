@@ -187,7 +187,7 @@ test('script de consulta traz chaves estrangeiras com código e tabelas filhas p
   const texto = r.rows[0].estrutura;
   assert.deepEqual(lerEstruturaColada(texto), { id: 'integer', nome: 'character varying(100)', cest_id: 'integer' });
   assert.deepEqual(lerChavesColadas(texto), { cest_id: { tabela: 'migrador_teste.cest2', campoId: 'ces_id', campoCodigo: 'ces_codigo', digitos: 7 } });
-  assert.match(texto, /;&migrador_teste\.barras3:prod_id:codigo\/character varying\(20\)$/);
+  assert.match(texto, /;&migrador_teste\.barras3:prod_id:codigo\/character varying\(20\);!$/);
 });
 
 test('no banco de verdade: busca que não acha mantém o valor e "a planilha substitui" troca o código de barras', opcoes, async () => {
@@ -209,4 +209,54 @@ test('no banco de verdade: busca que não acha mantém o valor e "a planilha sub
   assert.deepEqual(p.rows, [{ nome: 'novo', cest_id: 1 }]);
   const b = await cliente.query('SELECT codigo FROM migrador_teste.barras4 ORDER BY id');
   assert.deepEqual(b.rows, [{ codigo: '9780201379624' }]);
+});
+
+test('no banco de verdade: produto achado pelo código em produto_empresa; novo ganha ID e vínculo', opcoes, async () => {
+  const { scriptConsultaEstrutura, lerEstruturaColada, lerIdentidadeColada } = require('../src/gerador');
+  await cliente.query(`CREATE TABLE migrador_teste.fab5 (fab_id serial PRIMARY KEY, fab_nome varchar(50));
+    INSERT INTO migrador_teste.fab5 (fab_nome) VALUES ('QUALITY');
+    CREATE TABLE migrador_teste.prod5 (pro_id serial PRIMARY KEY, pro_descricao varchar(100), pro_un varchar(10),
+      pro_fab int REFERENCES migrador_teste.fab5(fab_id));
+    CREATE TABLE migrador_teste.empresa5 (emp_id int PRIMARY KEY); INSERT INTO migrador_teste.empresa5 VALUES (1);
+    CREATE TABLE migrador_teste.prod_emp5 (pre_id serial PRIMARY KEY, emp_id int NOT NULL REFERENCES migrador_teste.empresa5(emp_id),
+      pro_id int NOT NULL REFERENCES migrador_teste.prod5(pro_id), pro_codigo varchar(20), estoque numeric(18,5), tipo_sped varchar(2));
+    INSERT INTO migrador_teste.prod5 (pro_descricao, pro_un, pro_fab) VALUES ('ANTIGO', 'UN', 1);
+    INSERT INTO migrador_teste.prod_emp5 (emp_id, pro_id, pro_codigo, estoque) VALUES (1, 1, '1383', 0);`);
+  const estrutura = (await cliente.query(scriptConsultaEstrutura('migrador_teste.prod5', 'postgres'))).rows[0].estrutura;
+  assert.equal(lerIdentidadeColada(estrutura), 'pro_id');
+  const linhas = [
+    { CODIGO: 1383, DESCRICAO: 'LUVA BICOLOR', UN: 'UN', FAB: 'QUALITY', ESTOQUE: '323', TIPO: '00 - Mercadoria para Revenda' },
+    { CODIGO: 2000, DESCRICAO: 'BOTA', UN: 'UN', FAB: 'NAO EXISTE', ESTOQUE: '5', TIPO: '00 - Mercadoria para Revenda' }
+  ];
+  const cfg = {
+    nomeTabela: 'migrador_teste.prod5', modo: 'inserir', aoErro: 'continuar', colunaChave: 'CODIGO',
+    tiposReais: lerEstruturaColada(estrutura), identidade: lerIdentidadeColada(estrutura),
+    mapeamento: {
+      CODIGO: { tipo: 'extra', tabela: 'migrador_teste.prod_emp5', coluna: 'pro_codigo' },
+      DESCRICAO: 'pro_descricao', UN: 'pro_un',
+      FAB: { tipo: 'busca', coluna: 'pro_fab', tabela: 'migrador_teste.fab5', campoCodigo: 'fab_nome', campoId: 'fab_id' },
+      ESTOQUE: { tipo: 'extra', tabela: 'migrador_teste.prod_emp5', coluna: 'estoque' },
+      TIPO: { tipo: 'extra', tabela: 'migrador_teste.prod_emp5', coluna: 'tipo_sped' }
+    },
+    extras: { 'migrador_teste.prod_emp5': { vinculo: 'pro_id', fixos: { emp_id: '1' }, sempre: true, tipos: { pro_codigo: 'varchar(20)', estoque: 'numeric(18,5)', tipo_sped: 'varchar(2)', emp_id: 'integer' } } }
+  };
+  await rodar(linhas, cfg);
+  await rodar(linhas, cfg); // rodar de novo não duplica
+  const p = await cliente.query('SELECT pro_id, pro_descricao, pro_fab FROM migrador_teste.prod5 ORDER BY pro_id');
+  assert.deepEqual(p.rows, [{ pro_id: 1, pro_descricao: 'LUVA BICOLOR', pro_fab: 1 }, { pro_id: 2, pro_descricao: 'BOTA', pro_fab: null }]);
+  const e = await cliente.query('SELECT pro_id, emp_id, pro_codigo, estoque::float AS estoque, tipo_sped FROM migrador_teste.prod_emp5 ORDER BY pro_id');
+  assert.deepEqual(e.rows, [
+    { pro_id: 1, emp_id: 1, pro_codigo: '1383', estoque: 323, tipo_sped: '00' },
+    { pro_id: 2, emp_id: 1, pro_codigo: '2000', estoque: 5, tipo_sped: '00' }
+  ]);
+});
+
+test('script de consulta: entre duas colunas de código, fica a com mais códigos diferentes (NCM)', opcoes, async () => {
+  const { scriptConsultaEstrutura, lerChavesColadas } = require('../src/gerador');
+  await cliente.query(`CREATE TABLE migrador_teste.ncm6 (ncm_id serial PRIMARY KEY, ncm_cod_natureza_receita varchar(3), ncm_codigo_ncm varchar(8));
+    INSERT INTO migrador_teste.ncm6 (ncm_cod_natureza_receita, ncm_codigo_ncm)
+      SELECT '101', lpad((40151900 + g)::text, 8, '0') FROM generate_series(1, 50) g;
+    CREATE TABLE migrador_teste.prod6 (id int PRIMARY KEY, ncm_id int REFERENCES migrador_teste.ncm6(ncm_id));`);
+  const texto = (await cliente.query(scriptConsultaEstrutura('migrador_teste.prod6', 'postgres'))).rows[0].estrutura;
+  assert.equal(lerChavesColadas(texto).ncm_id.campoCodigo, 'ncm_codigo_ncm');
 });

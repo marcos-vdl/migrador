@@ -139,7 +139,7 @@
   function colunasDestinoColadas() {
     const texto = estruturaColada.value || '';
     return texto.trim().split(';')
-      .filter(par => !/^[@#&]/.test(par.trim())) // vínculos, chaves e tabelas filhas: não são colunas
+      .filter(par => !/^[@#&!]/.test(par.trim())) // vínculos, chaves, tabelas filhas e IDENTITY: não são colunas
       .map(par => { const i = par.indexOf(':'); return (i === -1 ? par : par.slice(0, i)).trim(); })
       .filter(Boolean);
   }
@@ -212,10 +212,16 @@
     const alvo = normalizar(origem);
     const tira = (n) => { const x = normalizar(n); return prefixo && x.startsWith(prefixo) ? x.slice(prefixo.length) : x; };
     const semPrefixo = tira(origem);
-    // 1. Nome igual
-    const igual = candidatos.find(c => c.nomes.some(n => normalizar(n) === alvo));
-    if (igual) return { destino: igual.valor, parecido: false };
     const ativos = candidatos.filter(c => !desativada(c.nomes[0]) && !c.soExato);
+    const daPrincipal = (c) => !String(c.valor).startsWith('#extra:');
+    // 1. Nome igual (na tabela principal, ou em outra tabela se a principal não tem nem sem o prefixo:
+    //    DESCRIÇÃO -> proDescricao, e não automaxProdutoCodigos.descricao)
+    const igualPrincipal = candidatos.find(c => daPrincipal(c) && c.nomes.some(n => normalizar(n) === alvo));
+    if (igualPrincipal) return { destino: igualPrincipal.valor, parecido: false };
+    const semPrefPrincipal = ativos.find(c => daPrincipal(c) && c.nomes.some(n => tira(n) === semPrefixo));
+    const igual = candidatos.find(c => c.nomes.some(n => normalizar(n) === alvo));
+    if (igual && !semPrefPrincipal) return { destino: igual.valor, parecido: false };
+    if (semPrefPrincipal) return { destino: semPrefPrincipal.valor, parecido: true };
     // 2. Igual sem o prefixo da tabela (Fone -> cliFone, CEST -> proCestId)
     const semPref = ativos.find(c => c.nomes.some(n => tira(n) === semPrefixo));
     if (semPref) return { destino: semPref.valor, parecido: true };

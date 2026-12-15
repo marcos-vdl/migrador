@@ -6,6 +6,8 @@ const { ErroUsuario } = require('./erros');
 const BANCOS = ['sqlserver', 'mysql', 'postgres'];
 const MODOS = ['criar', 'inserir', 'substituir'];
 const TAMANHO_BLOCO = 500;
+// Bloco também fecha ao passar deste tamanho: script grande demais trava o editor do banco.
+const MAX_CARACTERES_BLOCO = 300000;
 const MAX_AVISOS = 300;
 
 // ------------------------------------------------------------------
@@ -211,6 +213,16 @@ function tamanhoDoTexto(tipo) {
   return m ? Number(m[1]) : null;
 }
 
+// "00 - Mercadoria para Revenda" numa coluna pequena: fica só o código ("00"). Código só de números
+// que ainda não cabe perde os zeros à esquerda ("00" em varchar(1) -> "0").
+function codigoAntesDoTraco(texto, limite) {
+  const m = /^\s*([0-9A-Za-z.\/]{1,15})\s+-\s+\S/.exec(texto);
+  if (!m) return null;
+  let cod = m[1];
+  if (cod.length > limite && /^\d+$/.test(cod)) cod = cod.replace(/^0+(?=\d)/, '');
+  return cod.length <= limite ? cod : null;
+}
+
 // Formata um valor da planilha como literal SQL.
 // Devolve { sql, problema, aviso }: "problema" explica por que o valor virou NULL;
 // "aviso", um ajuste feito no valor (ex: texto cortado no tamanho da coluna).
@@ -230,6 +242,8 @@ function formatarValor(val, banco, tipo, formato = 'br') {
     // ("dados seriam truncados"). Vai cortado, com aviso na lista.
     const limite = tamanhoDoTexto(tipo);
     if (limite && texto.length > limite) {
+      const cod = codigoAntesDoTraco(texto, limite);
+      if (cod !== null) return { sql: literalTexto(cod, banco), codigo: cod };
       return { sql: literalTexto(texto.slice(0, limite), banco), aviso: `maior que a coluna (${limite} caracteres): foi cortado` };
     }
     return { sql: literalTexto(texto, banco) };
@@ -621,12 +635,6 @@ function gerarSqlScript(linhas, cfg = {}) {
   const extraRepetida = extras.find((f, i) => extras.findIndex(x => igual(x.alvo.tabela, f.alvo.tabela) && igual(x.alvo.coluna, f.alvo.coluna)) !== i);
   if (extraRepetida) throw new ErroUsuario(`Duas colunas da planilha foram mapeadas para ${extraRepetida.alvo.tabela}.${extraRepetida.alvo.coluna}.`);
 
-  // Coluna chave: identifica o registro (UPSERT) e liga as tabelas extras.
-  const campoPk = principais.find(f => f.origem === cfg.colunaChave && f.alvo.tipo === 'coluna')
-    || principais.find(f => f.alvo.tipo === 'coluna');
-  if (!campoPk) throw new ErroUsuario('A coluna chave precisa ir para uma coluna da tabela (não para uma busca de ID).');
-  const pkCitada = citar(campoPk.destino);
-
   // Tabelas extras: cada uma diz qual coluna dela guarda a chave do registro principal.
   //   fixos:  valores iguais em toda linha (ex: { empId: 1 } em cliente_empresa)
   //   sempre: grava mesmo sem nenhuma coluna da planilha ligada (ex: vínculo com a empresa)
@@ -657,6 +665,42 @@ function gerarSqlScript(linhas, cfg = {}) {
     if (!configDe(t)) throw new ErroUsuario(`Informe a coluna de vínculo da tabela ${t} (a que guarda a chave do registro principal).`);
   }
 
+  // Coluna chave: identifica o registro (UPSERT) e liga as tabelas extras.
+  // Ela também pode estar numa tabela de vínculo (ex: o código do produto em produto_empresa.proCodigo):
+  // o registro é achado pelo código lá, e um novo recebe o próximo ID e a linha no vínculo.
+  let campoPk = principais.find(f => f.origem === cfg.colunaChave && f.alvo.tipo === 'coluna');
+  let chaveVinculo = null;
+  if (!campoPk) {
+    const e = extras.find(x => x.origem === cfg.colunaChave && !x.alvo.busca);
+    const c = e && configDe(e.alvo.tabela);
+    if (e && c) {
+      if (modo === 'criar') throw new ErroUsuario(`No "Criar do zero" a coluna chave precisa ir para uma coluna da tabela ${nomeTabela}.`);
+      const id = estrutura[c.vinculo.toLowerCase()] ? estrutura[c.vinculo.toLowerCase()].nome : c.vinculo;
+      if (principais.some(f => igual(f.destino, id))) throw new ErroUsuario(`A coluna ${id} veio da planilha: use ela como coluna chave.`);
+      chaveVinculo = { origem: e.origem, alvo: e.alvo, tabela: e.alvo.tabela, coluna: e.alvo.coluna, config: c, id };
+    } else {
+      campoPk = principais.find(f => f.alvo.tipo === 'coluna');
+    }
+  }
+  if (!campoPk && !chaveVinculo) throw new ErroUsuario('A coluna chave precisa ir para uma coluna da tabela (não para uma busca de ID).');
+  const pkCitada = citar(chaveVinculo ? chaveVinculo.id : campoPk.destino);
+  const origemChave = chaveVinculo ? chaveVinculo.origem : campoPk.origem;
+
+  // Chave repetida na planilha quase sempre é a coluna errada (ex: UN): cada linha atualizaria
+  // os mesmos registros. Muito repetida, para; pouco, avisa.
+  if (modo !== 'criar') {
+    const valoresChave = linhas.map(l => l[origemChave]).filter(v => !vazio(v)).map(v => comoTexto(v).trim().toLowerCase());
+    const contagem = new Map();
+    for (const v of valoresChave) contagem.set(v, (contagem.get(v) || 0) + 1);
+    const repetidos = [...contagem.entries()].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]);
+    if (repetidos.length && contagem.size < valoresChave.length * 0.5) {
+      throw new ErroUsuario(`A coluna chave "${origemChave}" se repete muito na planilha (ex: "${repetidos[0][0]}" em ${repetidos[0][1]} linhas). A chave precisa identificar um registro só, como o código. Escolha outra coluna chave.`);
+    }
+    if (repetidos.length) {
+      avisosGerais.push(`A coluna chave "${origemChave}" tem valores repetidos (ex: "${repetidos[0][0]}" em ${repetidos[0][1]} linhas): a última linha de cada um é a que fica.`);
+    }
+  }
+
   // Tipos usados para formatar os valores: no modo "criar", os que o próprio
   // script vai criar; nos outros, os tipos reais colados pelo usuário.
   const tipos = {};
@@ -682,10 +726,16 @@ function gerarSqlScript(linhas, cfg = {}) {
   // Avisos por linha (valor que não pôde ser convertido).
   const avisos = [];
   let totalAvisos = 0;
+  const soCodigo = new Map(); // coluna -> { n, exemplo }: "00 - Descrição" que virou só "00"
   const formatar = (bruto, alvo, tipo, origem, numLinha) => {
     const val = transformarValor(bruto, alvo.transformar);
     const tipoUsado = tipo || (TRANSFORMACOES_TEXTO.includes(alvo.transformar) ? 'varchar' : null);
     const r = formatarValor(val, banco, tipoUsado, formato);
+    if (r.codigo !== undefined) {
+      const x = soCodigo.get(origem) || { n: 0, exemplo: `"${comoTexto(val)}" -> "${r.codigo}"` };
+      x.n++;
+      soCodigo.set(origem, x);
+    }
     if (r.problema || r.aviso) {
       totalAvisos++;
       if (avisos.length < MAX_AVISOS) avisos.push({ linha: numLinha, coluna: origem, valor: String(bruto), motivo: r.problema || r.aviso });
@@ -699,7 +749,12 @@ function gerarSqlScript(linhas, cfg = {}) {
   L.push(`-- Tabela: ${tabela}`);
   L.push(`-- Banco: ${{ sqlserver: 'SQL Server', mysql: 'MySQL / MariaDB', postgres: 'PostgreSQL' }[banco]}`);
   L.push(`-- Modo: ${{ criar: 'Criar do zero', inserir: 'Apenas inserir (UPSERT)', substituir: 'Substituir dados' }[modo]}`);
-  L.push(`-- Coluna chave: ${campoPk.origem}${campoPk.destino !== campoPk.origem ? ` -> ${campoPk.destino}` : ''}`);
+  if (chaveVinculo) {
+    L.push(`-- Coluna chave: ${chaveVinculo.origem} -> ${chaveVinculo.tabela}.${chaveVinculo.coluna}: o registro é achado por ela lá;`);
+    L.push(`--   um novo recebe o próximo ${chaveVinculo.id} e a linha em ${chaveVinculo.tabela}.`);
+  } else {
+    L.push(`-- Coluna chave: ${campoPk.origem}${campoPk.destino !== campoPk.origem ? ` -> ${campoPk.destino}` : ''}`);
+  }
   const renomeadas = principais.filter(f => f.alvo.tipo === 'coluna' && f.destino !== f.origem);
   if (renomeadas.length) L.push(`-- Mapeamento (planilha -> banco): ${renomeadas.map(f => `${f.origem} -> ${f.destino}`).join(', ')}`);
   const buscas = principais.filter(f => f.alvo.tipo === 'busca');
@@ -714,7 +769,9 @@ function gerarSqlScript(linhas, cfg = {}) {
     L.push(`-- Grava também em: ${desc.join(', ')}`);
   }
   if (buscas.length || extras.some(e => e.alvo.busca)) {
-    L.push('-- Código não encontrado na busca: o campo fica vazio e o aviso sai nas mensagens do banco.');
+    L.push(banco === 'sqlserver'
+      ? '-- Código não encontrado na busca: o campo fica vazio. A lista sai como resultado (grade) no início de cada bloco.'
+      : '-- Código não encontrado na busca: o campo fica vazio e o aviso sai nas mensagens do banco.');
   }
   L.push(`-- Registros: ${linhas.length}`);
   if (modo === 'criar') {
@@ -744,10 +801,10 @@ function gerarSqlScript(linhas, cfg = {}) {
       L.push('-- Se parar num erro, rode  ROLLBACK;  antes de tentar de novo.');
     }
   }
-  if (modo === 'inserir' && banco === 'postgres') {
+  if (modo === 'inserir' && banco === 'postgres' && !chaveVinculo) {
     L.push(`-- Requisito: a coluna ${pkCitada} precisa ter chave primária ou índice UNIQUE (ON CONFLICT).`);
   }
-  if (modo === 'inserir' && banco === 'mysql') {
+  if (modo === 'inserir' && banco === 'mysql' && !chaveVinculo) {
     L.push(`-- Requisito: a coluna ${pkCitada} precisa ter chave primária ou índice UNIQUE (ON DUPLICATE KEY).`);
   }
   if (modo === 'substituir') {
@@ -852,30 +909,90 @@ END`);
   const tagDolar = banco === 'postgres' ? escolherTagDolar(linhas) : null;
   const recuar = (texto) => texto.split('\n').map(l => '  ' + l).join('\n');
 
+  // SQL Server: os códigos não encontrados são conferidos de uma vez por bloco (uma consulta só),
+  // em vez de um IF/PRINT por linha, que deixava o script pesado.
+  const faltasPorLinha = [];
+  const cv = chaveVinculo;
+  const fixosVinculo = cv ? Object.entries(cv.config.fixos).map(([coluna, v]) => ({ coluna, sql: formatarValor(v, banco, cv.config.tipos[coluna.toLowerCase()] || null, formato).sql })) : [];
+  let semCodigo = 0;
+
   const comandos = linhas.map((linha, i) => {
     const numLinha = i + 2; // linha 1 da planilha é o cabeçalho
     const partes = [];          // comandos desta linha, na ordem
     const avisosBusca = new Map(); // um aviso por tabela+código
+    const faltas = faltasPorLinha[i] = [];
     let precisaBloco = false;   // PostgreSQL: comandos que só existem dentro de um bloco DO
 
     const valorBusca = (busca, bruto) => {
       const codigo = codigoBusca(bruto, busca);
       if (codigo === null) return 'NULL';
       const chave = `${busca.tabela.toLowerCase()}|${busca.campoCodigo.toLowerCase()}|${codigo}`;
-      if (!avisosBusca.has(chave)) avisosBusca.set(chave, sqlAvisoBusca(busca, codigo, numLinha, banco));
+      if (banco === 'sqlserver') faltas.push({ busca, codigo, numLinha });
+      else if (!avisosBusca.has(chave)) avisosBusca.set(chave, sqlAvisoBusca(busca, codigo, numLinha, banco));
       return sqlBusca(busca, codigo, banco);
     };
+
+    // Chave na tabela de vínculo: código da linha e a consulta que acha o ID por ele.
+    let ondeChave = null;
+    let idChave = null;
+    let codigoChave = null;
+    if (cv) {
+      codigoChave = formatar(linha[cv.origem], cv.alvo, cv.config.tipos[cv.coluna.toLowerCase()] || 'varchar', cv.origem, numLinha);
+      if (codigoChave === 'NULL') {
+        semCodigo++;
+        return `-- Linha ${numLinha} da planilha: ${cv.origem} vazio, ficou fora.`;
+      }
+      ondeChave = [`${citar(cv.coluna)} = ${codigoChave}`, ...fixosVinculo.map(x => `${citar(x.coluna)} = ${x.sql}`)].join(' AND ');
+      const tl = citarTabela(cv.tabela, banco);
+      idChave = banco === 'sqlserver'
+        ? `(SELECT TOP 1 ${citar(cv.config.vinculo)} FROM ${tl} WHERE ${ondeChave})`
+        : `(SELECT ${citar(cv.config.vinculo)} FROM ${tl} WHERE ${ondeChave} LIMIT 1)`;
+    }
 
     // Tabela principal.
     const valores = principais.map(f => (f.alvo.tipo === 'busca'
       ? valorBusca(f.alvo, linha[f.origem])
       : formatar(linha[f.origem], f.alvo, tipos[f.destino], f.origem, numLinha)));
     const valorDe = (f) => valores[principais.indexOf(f)];
-    const valorPk = valorDe(campoPk);
+    const valorPk = cv ? idChave : valorDe(campoPk);
     const demais = principais.filter(f => f !== campoPk);
     let cmd;
 
-    if (modo === 'inserir' && banco === 'sqlserver') {
+    if (cv) {
+      const tl = citarTabela(cv.tabela, banco);
+      const idc = citar(cv.id);
+      const sets = demais.map(f => `${citar(f.destino)} = ${f.alvo.tipo === 'busca' ? `COALESCE(${valorDe(f)}, ${citar(f.destino)})` : valorDe(f)}`).join(', ');
+      const colsVinculo = [cv.config.vinculo, ...fixosVinculo.map(x => x.coluna), cv.coluna].map(citar).join(', ');
+      const valsVinculo = (novoId) => [novoId, ...fixosVinculo.map(x => x.sql), codigoChave].join(', ');
+      const existe = `SELECT 1 FROM ${tl} WHERE ${ondeChave}`;
+      // O ID da tabela principal é IDENTITY? (vem do script de consulta; resultado antigo não diz)
+      const identidade = cfg.identidade === undefined || cfg.identidade === null ? null : igual(cfg.identidade, cv.id);
+      if (banco === 'sqlserver') {
+        const comIdentity = `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')});\nINSERT INTO ${tl} (${colsVinculo}) VALUES (${valsVinculo('SCOPE_IDENTITY()')});`;
+        const semIdentity = `INSERT INTO ${tabela} (${idc}, ${listaColunas}) VALUES ((SELECT ISNULL(MAX(${idc}), 0) + 1 FROM ${tabela}), ${valores.join(', ')});\nINSERT INTO ${tl} (${colsVinculo}) VALUES (${valsVinculo(`(SELECT MAX(${idc}) FROM ${tabela})`)});`;
+        const novo = identidade === true ? comIdentity : identidade === false ? semIdentity
+          : `IF COLUMNPROPERTY(OBJECT_ID(${tabelaTexto}), ${literalTexto(cv.id, banco)}, 'IsIdentity') = 1\nBEGIN\n${recuar(comIdentity)}\nEND\nELSE\nBEGIN\n${recuar(semIdentity)}\nEND`;
+        cmd = sets
+          ? `IF EXISTS (${existe})\n  UPDATE ${tabela} SET ${sets} WHERE ${idc} = ${idChave};\nELSE\nBEGIN\n${recuar(novo)}\nEND`
+          : `IF NOT EXISTS (${existe})\nBEGIN\n${recuar(novo)}\nEND`;
+      } else if (banco === 'postgres') {
+        const novoId = identidade === false ? `(SELECT COALESCE(MAX(${idc}), 0) + 1 FROM ${tabela})` : null;
+        const ins = novoId
+          ? `INSERT INTO ${tabela} (${idc}, ${listaColunas}) VALUES (${novoId}, ${valores.join(', ')}) RETURNING ${idc}`
+          : `INSERT INTO ${tabela} (${listaColunas}) VALUES (${valores.join(', ')}) RETURNING ${idc}`;
+        const novo = `WITH novo AS (${ins})\n  INSERT INTO ${tl} (${colsVinculo}) SELECT ${valsVinculo(idc)} FROM novo;`;
+        cmd = sets
+          ? `IF EXISTS (${existe}) THEN\n  UPDATE ${tabela} SET ${sets} WHERE ${idc} = ${idChave};\nELSE\n${recuar(novo)}\nEND IF;`
+          : `IF NOT EXISTS (${existe}) THEN\n${recuar(novo)}\nEND IF;`;
+        precisaBloco = true;
+      } else {
+        const linhasMy = [];
+        if (sets) linhasMy.push(`UPDATE ${tabela} SET ${sets} WHERE ${idc} = ${idChave};`);
+        linhasMy.push(`INSERT INTO ${tabela} (${listaColunas}) SELECT ${valores.join(', ')} FROM DUAL WHERE NOT EXISTS (${existe});`);
+        linhasMy.push(`INSERT INTO ${tl} (${colsVinculo}) SELECT ${valsVinculo('LAST_INSERT_ID()')} FROM DUAL WHERE NOT EXISTS (${existe});`);
+        cmd = linhasMy.join('\n');
+      }
+    } else if (modo === 'inserir' && banco === 'sqlserver') {
       // Busca de ID que não achou (ou célula vazia) não apaga o que o cadastro já tem.
       const sets = demais.map(f => `${citar(f.destino)} = ${f.alvo.tipo === 'busca' ? `COALESCE(${valorDe(f)}, ${citar(f.destino)})` : valorDe(f)}`).join(', ');
       if (sets) {
@@ -915,6 +1032,16 @@ END`);
       const valorCampo = (e, bruto) => (e.alvo.busca
         ? valorBusca(e.alvo.busca, bruto)
         : formatar(bruto, e.alvo, c.tipos[e.alvo.coluna.toLowerCase()] || (pareceCodigoLongo(bruto) ? 'varchar' : null), e.origem, numLinha));
+
+      // Tabela onde está a chave (ex: produto_empresa): a linha já existe (ou acabou de ser criada); só atualiza.
+      if (cv && igual(t, cv.tabela)) {
+        const sets = campos.filter(e => e.origem !== cv.origem)
+          .map(e => ({ e, sql: valorCampo(e, linha[e.origem]) }))
+          .filter(x => x.sql !== 'NULL')
+          .map(x => `${citar(x.e.alvo.coluna)} = ${x.sql}`);
+        if (sets.length) partes.push(`UPDATE ${citarTabela(t, banco)} SET ${sets.join(', ')} WHERE ${ondeChave};`);
+        continue;
+      }
 
       // Vários valores numa célula (ex: dois códigos de barras "789...;789...") viram várias linhas.
       const variosValores = c.multiplos && campos.length === 1 && !campos[0].alvo.busca;
@@ -958,13 +1085,15 @@ END`);
     }
 
     const corpo = partes.join('\n');
-    const temExtras = partes.length > 1 + avisosBusca.size;
+    const temExtras = !!cv || partes.length > 1 + avisosBusca.size;
     if (aoErro === 'continuar' && banco === 'sqlserver') {
       // Com tabelas extras, a linha inteira vira uma transação: ou entra tudo, ou nada.
+      // Formato enxuto (sem recuo): o script de milhares de linhas fica bem mais leve no editor.
+      const erro = `PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();`;
       if (temExtras) {
-        return `BEGIN TRY\n  BEGIN TRANSACTION;\n${recuar(corpo)}\n  COMMIT TRANSACTION;\nEND TRY\nBEGIN CATCH\n  IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\n  PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();\nEND CATCH;`;
+        return `BEGIN TRY BEGIN TRANSACTION;\n${corpo}\nCOMMIT TRANSACTION; END TRY\nBEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; ${erro} END CATCH;`;
       }
-      return `BEGIN TRY\n${recuar(corpo)}\nEND TRY\nBEGIN CATCH\n  PRINT N'Linha ${numLinha} da planilha: ' + ERROR_MESSAGE();\nEND CATCH;`;
+      return `BEGIN TRY\n${corpo}\nEND TRY\nBEGIN CATCH ${erro} END CATCH;`;
     }
     if (aoErro === 'continuar' && banco === 'postgres') {
       return `DO ${tagDolar} BEGIN\n${recuar(corpo)}\nEXCEPTION WHEN OTHERS THEN\n  RAISE NOTICE 'Linha ${numLinha} da planilha: %', SQLERRM;\nEND ${tagDolar};`;
@@ -972,6 +1101,11 @@ END`);
     if (precisaBloco) return `DO ${tagDolar} BEGIN\n${recuar(corpo)}\nEND ${tagDolar};`;
     return corpo;
   });
+
+  for (const [coluna, x] of soCodigo) {
+    avisosGerais.push(`${coluna}: ficou só o código antes do " - " em ${x.n} linha(s), porque o texto não cabe na coluna (ex: ${x.exemplo}).`);
+  }
+  if (semCodigo) avisosGerais.push(`${semCodigo} linha(s) sem ${cv.origem} ficaram fora (sem o código não dá para achar o registro).`);
 
   // Avisos gerais e contagem de valores com problema entram no cabeçalho.
   const extrasCabecalho = avisosGerais.map(a => `-- AVISO: ${a}`);
@@ -982,12 +1116,49 @@ END`);
   L.splice(cabecalhoFim, 0, ...extrasCabecalho);
 
   // ---------------- BLOCOS ----------------
-  const totalBlocos = Math.max(1, Math.ceil(comandos.length / TAMANHO_BLOCO));
+  // Até TAMANHO_BLOCO linhas e até MAX_CARACTERES_BLOCO caracteres por bloco.
+  const faixas = [];
+  for (let i = 0; i < comandos.length;) {
+    let fim = i;
+    let tamanho = 0;
+    while (fim < comandos.length && fim - i < TAMANHO_BLOCO && (fim === i || tamanho + comandos[fim].length <= MAX_CARACTERES_BLOCO)) {
+      tamanho += comandos[fim].length + 2;
+      fim++;
+    }
+    faixas.push([i, fim]);
+    i = fim;
+  }
+  if (!faixas.length) faixas.push([0, 0]);
+  const totalBlocos = faixas.length;
+
+  // SQL Server: uma consulta por bloco lista os códigos que não existem nas outras tabelas.
+  const conferirCodigos = (inicio, fim) => {
+    const tipos = [];
+    const vistos = new Set();
+    const vals = [];
+    for (let i = inicio; i < fim; i++) {
+      for (const f of faltasPorLinha[i] || []) {
+        const id = `${f.busca.tabela.toLowerCase()}|${f.busca.campoCodigo.toLowerCase()}|${(f.busca.rotulo || '').toLowerCase()}`;
+        let k = tipos.findIndex(t => t.id === id);
+        if (k === -1) { tipos.push({ id, busca: f.busca }); k = tipos.length - 1; }
+        const chave = `${k}|${f.codigo}`;
+        if (vistos.has(chave)) continue;
+        vistos.add(chave);
+        vals.push(`(${f.numLinha}, ${k + 1}, ${literalTexto(f.codigo, banco)})`);
+      }
+    }
+    if (!vals.length) return '';
+    const caso = (campo) => `CASE v.k ${tipos.map((t, k) => `WHEN ${k + 1} THEN ${literalTexto(campo(t.busca), banco)}`).join(' ')} END`;
+    const onde = tipos.map((t, k) => `(v.k = ${k + 1} AND NOT EXISTS (SELECT 1 FROM ${citarTabela(t.busca.tabela, banco)} x WHERE x.${citar(t.busca.campoCodigo)} = v.codigo))`).join('\n   OR ');
+    return '-- Códigos que não existem nas outras tabelas (o cadastro existente fica como estava; o novo fica vazio):\n'
+      + `SELECT v.linha AS [Linha da planilha], ${caso(b => b.rotulo || b.campoCodigo)} AS [Coluna], v.codigo AS [Código não encontrado], ${caso(b => b.tabela)} AS [Procurado em]\n`
+      + `FROM (VALUES\n${vals.join(',\n')}\n) v(linha, k, codigo)\nWHERE ${onde}\nORDER BY v.linha;\n\n`;
+  };
+
   const blocos = [];
   const corpos = [];
   for (let b = 0; b < totalBlocos; b++) {
-    const inicio = b * TAMANHO_BLOCO;
-    const fim = Math.min(inicio + TAMANHO_BLOCO, comandos.length);
+    const [inicio, fim] = faixas[b];
     let antes = '';
     let sql = '';
     if (b === 0) {
@@ -999,6 +1170,7 @@ END`);
     } else {
       antes += `-- Continuação: bloco ${b + 1} de ${totalBlocos} (linhas ${inicio + 2} a ${fim + 1} da planilha)\n`;
     }
+    if (banco === 'sqlserver') sql += conferirCodigos(inicio, fim);
     sql += comandos.slice(inicio, fim).join('\n\n');
     if (b === totalBlocos - 1 && F.length) sql += '\n\n' + F.join('\n');
     sql += '\n';
@@ -1146,7 +1318,7 @@ END
 -- nunca colunas com cript, hash ou senha); senão, a de nome (ex: fabNome); senão, a de descrição.
 -- Saem como #coluna:tabela:colunaId:colunaCodigo:digitos (digitos: todos os códigos numéricos e do mesmo tamanho).
 DECLARE @chaves nvarchar(max) = N'', @fkCol sysname, @refObj int, @refId sysname, @refCod sysname, @digitos int,
-        @nomeRef nvarchar(600), @cand sysname, @nao int, @nota int, @notaCand int;
+        @nomeRef nvarchar(600), @cand sysname, @nao int, @nota int, @notaCand int, @dist int, @distMelhor int;
 IF @obj IS NOT NULL
 BEGIN
   DECLARE fkp CURSOR LOCAL FAST_FORWARD FOR
@@ -1164,6 +1336,7 @@ BEGIN
     SET @nomeRef = QUOTENAME(OBJECT_SCHEMA_NAME(@refObj)) + N'.' + QUOTENAME(OBJECT_NAME(@refObj));
     SET @refCod = NULL;
     SET @nota = 0;
+    SET @distMelhor = -1;
     DECLARE cand CURSOR LOCAL FAST_FORWARD FOR
       SELECT c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
       WHERE c.object_id = @refObj AND c.name <> @refId AND t.name IN ('varchar', 'nvarchar', 'char', 'nchar')
@@ -1174,18 +1347,22 @@ BEGIN
     FETCH NEXT FROM cand INTO @cand;
     WHILE @@FETCH_STATUS = 0
     BEGIN
+      SET @dist = 0;
       IF LOWER(@cand) LIKE '%cod%'
       BEGIN
         -- Amostra de até 1000 códigos: se quase todos (95%) são só números, é a coluna de código.
-        SET @sql = N'SELECT @n = ISNULL(SUM(CASE WHEN a.v LIKE ''%[^0-9]%'' THEN 1 ELSE 0 END) * 100 / NULLIF(COUNT(*), 0), 0)'
+        -- Entre duas assim (ex: ncmCodigoNCM e ncmCodNaturezaReceita), fica a com mais códigos diferentes.
+        SET @sql = N'SELECT @n = ISNULL(SUM(CASE WHEN a.v LIKE ''%[^0-9]%'' THEN 1 ELSE 0 END) * 100 / NULLIF(COUNT(*), 0), 0),'
+          + N' @d = COUNT(DISTINCT a.v)'
           + N' FROM (SELECT TOP 1000 ' + QUOTENAME(@cand) + N' AS v FROM ' + @nomeRef + N' WHERE ' + QUOTENAME(@cand) + N' <> '''') a';
-        EXEC sp_executesql @sql, N'@n int OUTPUT', @nao OUTPUT;
+        EXEC sp_executesql @sql, N'@n int OUTPUT, @d int OUTPUT', @nao OUTPUT, @dist OUTPUT;
         SET @notaCand = CASE WHEN @nao <= 5 THEN 4 ELSE 1 END;
       END
       ELSE SET @notaCand = CASE WHEN LOWER(@cand) LIKE '%nome%' THEN 3 ELSE 2 END;
-      IF @notaCand > @nota
+      IF @notaCand > @nota OR (@notaCand = @nota AND @dist > @distMelhor)
       BEGIN
         SET @nota = @notaCand;
+        SET @distMelhor = @dist;
         SET @refCod = @cand;
       END
       FETCH NEXT FROM cand INTO @cand;
@@ -1230,7 +1407,9 @@ DECLARE @filhas nvarchar(max) = (
     AND (SELECT COUNT(*) FROM sys.columns x WHERE x.object_id = fkc.parent_object_id) <= 12
   ORDER BY OBJECT_NAME(fkc.parent_object_id)
   FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)');
-SELECT @estrutura + @vinculos + @chaves + ISNULL(@filhas, N'') AS estrutura;`;
+-- Coluna IDENTITY da tabela (o ID que o banco gera): sai como !coluna (vazio se não tiver).
+SELECT @estrutura + @vinculos + @chaves + ISNULL(@filhas, N'')
+  + N';!' + ISNULL((SELECT TOP 1 name FROM sys.identity_columns WHERE object_id = @obj), N'') AS estrutura;`;
   }
   if (banco === 'mysql') {
     return `SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLUMN_TYPE) ORDER BY ORDINAL_POSITION SEPARATOR ';') AS estrutura
@@ -1309,7 +1488,13 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
           false, true, '')))[1]::text::int <= 5 THEN 4
         WHEN x.attname ILIKE '%nome%' THEN 3
         WHEN x.attname ILIKE '%desc%' THEN 2
-        ELSE 1 END DESC, x.attnum
+        ELSE 1 END DESC,
+      -- desempate: a com mais códigos diferentes (ex: ncm_codigo, e não ncm_natureza_receita)
+      CASE WHEN x.attname ILIKE '%cod%' THEN (xpath('/row/d/text()', query_to_xml(
+          format('SELECT count(DISTINCT v) AS d FROM (SELECT %2$I AS v FROM %1$s WHERE %2$I <> '''' LIMIT 1000) z',
+                 con.confrelid::regclass, x.attname),
+          false, true, '')))[1]::text::int ELSE 0 END DESC,
+      x.attnum
     LIMIT 1
   ) k ON true
   WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
@@ -1330,6 +1515,13 @@ WHERE TABLE_SCHEMA = ${schema ? lit(schema) : 'DATABASE()'}
   WHERE con.contype = 'f' AND array_length(con.conkey, 1) = 1
     AND con.confrelid = to_regclass(${regclass}) AND con.conrelid <> con.confrelid
     AND (SELECT count(*) FROM pg_attribute x WHERE x.attrelid = con.conrelid AND x.attnum > 0 AND NOT x.attisdropped) <= 12
+), '') || ';!' || COALESCE((
+  -- Coluna que o banco gera sozinho (identity ou serial): sai como !coluna.
+  SELECT a.attname FROM pg_attribute a
+  LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  WHERE a.attrelid = to_regclass(${regclass}) AND a.attnum > 0 AND NOT a.attisdropped
+    AND (a.attidentity <> '' OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%')
+  ORDER BY a.attnum LIMIT 1
 ), '') AS estrutura;`;
 }
 
@@ -1377,7 +1569,7 @@ function lerEstruturaColada(texto) {
   const mapa = {};
   if (!texto || typeof texto !== 'string') return mapa;
   texto.trim().split(';').forEach(par => {
-    if (/^[@#&]/.test(par.trim())) return; // vínculo, chave estrangeira ou tabela filha: não é coluna
+    if (/^[@#&!]/.test(par.trim())) return; // vínculo, chave estrangeira, tabela filha ou IDENTITY: não é coluna
     const idx = par.indexOf(':');
     if (idx === -1) return;
     const coluna = par.slice(0, idx).trim();
@@ -1387,11 +1579,19 @@ function lerEstruturaColada(texto) {
   return mapa;
 }
 
+// Coluna IDENTITY do resultado colado ("!proId"): o nome, '' se a tabela não tem, ou undefined
+// se o resultado é de uma versão antiga do script de consulta (não diz).
+function lerIdentidadeColada(texto) {
+  if (!texto || typeof texto !== 'string') return undefined;
+  const item = texto.split(';').map(p => p.trim()).find(p => p.startsWith('!'));
+  return item === undefined ? undefined : item.slice(1).trim();
+}
+
 module.exports = {
   BANCOS, MODOS, TAMANHO_BLOCO,
   citarIdentificador, separarNomeTabela, citarTabela, literalTexto,
   lerNumeroTexto, numeroParaTexto, lerDataTexto, dataDoSerialExcel, lerBooleano,
   categoriaDoTipo, formatarValor, inferirTipoColuna, normalizarModo,
   transformarValor, codigoBusca, resolverAlvos,
-  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerVinculosColados, lerChavesColadas
+  gerarSqlScript, scriptConsultaEstrutura, lerEstruturaColada, lerVinculosColados, lerChavesColadas, lerIdentidadeColada
 };
