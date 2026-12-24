@@ -20,7 +20,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "electron .",
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test \"test/*.test.js\" \"diagnostico/test/*.test.js\"",
     "build": "electron-builder --win",
     "release": "electron-builder --win --publish always"
   },
@@ -46,7 +46,9 @@
       "server.js",
       "package.json",
       "src/**/*",
-      "public/**/*"
+      "public/**/*",
+      "diagnostico/**/*",
+      "!diagnostico/test/**/*"
     ],
     "win": {
       "target": "nsis",
