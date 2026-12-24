@@ -82,7 +82,7 @@ async function contar(ctx, arquivo) {
 async function consertar(ctx, analise, { aceitaPerda }, etapa) {
   const { gfix, gbak } = ctx.programas;
   const env = ambiente(ctx);
-  const destino = path.join(ctx.pasta, 'consertado.fdb');
+  const destino = path.join(fs.mkdtempSync(path.join(ctx.pasta, 'saida-')), 'consertado.fdb');
   const reserva = path.join(ctx.pasta, 'reserva.fbk');
   for (const f of [destino, reserva]) fs.rmSync(f, { force: true });
   const antes = await contar(ctx, ctx.arquivo);

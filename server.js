@@ -34,7 +34,7 @@ app.use((req, res, next) => {
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/diagnostico', require('./diagnostico').rotas); // aba Diagnóstico (pasta própria)
+app.use('/diagnostico', require('./diagnostico').rotas); // aba Debug (pasta própria)
 app.use(express.json({ limit: '100kb' }));
 
 function lerJson(texto, padrao) {

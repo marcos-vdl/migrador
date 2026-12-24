@@ -41,8 +41,7 @@ const analisar = async (ctx) => interpretar(await tarefa('analisar', ctx.arquivo
 async function consertar(ctx, analise, { aceitaPerda }, etapa) {
   if (!analise.soIndice && !aceitaPerda) return { precisaPerda: true };
   const antes = new Map(await tarefa('contar', ctx.arquivo).catch(() => []));
-  const destino = path.join(ctx.pasta, 'consertado');
-  fs.rmSync(destino, { force: true });
+  const destino = path.join(fs.mkdtempSync(path.join(ctx.pasta, 'saida-')), 'consertado');
   let problemas = [];
   if (analise.soIndice) {
     etapa('Recriando os índices...');

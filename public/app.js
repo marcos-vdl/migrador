@@ -91,11 +91,6 @@
     try { return await response.json(); } catch { return { erro: 'Resposta inválida do servidor.' }; }
   }
 
-  // Versão do app no título.
-  fetch('/api/info').then(r => r.json()).then(info => {
-    $('tituloJanela').textContent = `📊 Migrador de Planilhas para SQL v${info.versao}`;
-  }).catch(() => {});
-
   // Botões da barra estilo Windows 98 (só existem dentro do Electron).
   if (window.electronAPI) {
     $('btnJanelaMinimizar').addEventListener('click', () => window.electronAPI.minimizar());

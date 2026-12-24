@@ -7,12 +7,20 @@ const { ErroUsuario } = require('../src/erros');
 const WINDOWS = process.platform === 'win32';
 
 // Roda um programa sem passar por shell: nomes e caminhos nunca viram comando.
-function executar(programa, args, { env = {}, entrada = '' } = {}) {
+function executar(programa, args, { env = {}, entrada = '', aoLer, aoIniciar } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(programa, args, { env: { ...process.env, LC_ALL: 'C', LC_MESSAGES: 'C', ...env }, windowsHide: true });
+    if (aoIniciar) aoIniciar(p);
     let saida = '';
     const juntar = (t) => { if (saida.length < 5e6) saida += t; };
-    p.stdout.setEncoding('utf8').on('data', juntar);
+    let resto = '';
+    p.stdout.setEncoding('utf8').on('data', (t) => {
+      juntar(t);
+      if (!aoLer) return;
+      const linhas = (resto + t).split(/\r?\n/);
+      resto = linhas.pop();
+      linhas.forEach(aoLer);
+    });
     p.stderr.setEncoding('utf8').on('data', juntar);
     p.stdin.on('error', () => {}); // o programa pode fechar antes de ler tudo
     p.stdin.end(entrada);

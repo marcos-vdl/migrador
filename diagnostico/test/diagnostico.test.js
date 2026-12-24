@@ -52,6 +52,15 @@ test('a página principal carrega a aba', async () => {
   assert.equal((await fetch(base + '/diagnostico/diagnostico.css')).status, 200);
 });
 
+test('avisa quando os arquivos mudam com o app aberto', async (t) => {
+  const arq = path.join(__dirname, '..', 'comparar.js');
+  const { atime, mtime } = fs.statSync(arq);
+  t.after(() => fs.utimesSync(arq, atime, mtime));
+  assert.equal((await json(await fetch(`${api}atual`))).atual, true);
+  fs.utimesSync(arq, atime, new Date(mtime.getTime() + 5000));
+  assert.equal((await json(await fetch(`${api}atual`))).atual, false);
+});
+
 test('SQLite íntegro', async () => {
   assert.equal((await enviar('loja.db', criarBanco('bom.db'))).resultado.situacao, 'ok');
 });
@@ -74,10 +83,17 @@ test('SQLite danificado: pede permissão, salva o resto e perde só o pedaço ru
   assert.equal(c.resultado.temArquivo, true);
   assert.equal(c.resultado.situacao, 'avisos');
 
-  const r = await fetch(`${api}baixar/${a.id}`);
-  assert.match(r.headers.get('content-disposition'), /loja_consertado\.db/);
-  const novo = path.join(pasta, 'novo.db');
-  fs.writeFileSync(novo, Buffer.from(await r.arrayBuffer()));
+  const dl = fs.mkdtempSync(path.join(pasta, 'dl-'));
+  process.env.MIGRADOR_DOWNLOADS = dl;
+  const salvar = async (rota) => {
+    const r = await json(await fetch(api + rota, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.id }) }));
+    return esperar(r.id);
+  };
+  const novo = (await salvar('salvar')).resultado.caminho;
+  assert.equal(path.basename(novo), 'loja_consertado.db');
+  assert.equal(path.basename((await salvar('salvar')).resultado.caminho), 'loja_consertado (2).db', 'não grava por cima');
+  assert.deepEqual(fs.readdirSync(dl).sort(), ['loja_consertado (2).db', 'loja_consertado.db'], 'nenhum arquivo pela metade');
+  assert.equal((await salvar('conferir')).resultado.situacao, 'ok', 'analisa o consertado sem enviar de novo');
   const db = new DatabaseSync(novo);
   assert.equal(db.prepare('SELECT count(*) AS n FROM cliente').get().n, 5000 - naPagina);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
@@ -131,8 +147,140 @@ test('SQL Server: lê a resposta do RESTORE VERIFYONLY', () => {
   assert.equal(s('CABECALHO|loja|False|True\nMSG|3189|16|Damage to the backup set was detected.'), 'corrompido');
   assert.equal(s('MSG|3241|16|The media family on device is incorrectly formed.'), 'inconclusivo');
   assert.equal(s('CABECALHO|loja|False|True'), 'inconclusivo');
-  assert.throws(() => TIPOS.sqlserver.interpretar('FIM\n'), /SQL Server instalado/);
+  assert.throws(() => TIPOS.sqlserver.interpretar('FIM\n'), /não consegue ler sozinho/);
   assert.throws(() => TIPOS.sqlserver.interpretar('INSTANCIA|A\nSEM_CONEXAO\nFIM\n'), /Não consegui entrar/);
+});
+
+test('SQL Server sem acesso ao arquivo não vira suspeita sobre o backup', () => {
+  const negado = "MSG|3201|16|Cannot open backup device 'C:\\x\\enviado'. Operating system error 5(Acesso negado.).";
+  assert.throws(() => TIPOS.sqlserver.interpretar(`INSTANCIA|A\n${negado}\nMSG|3013|16|RESTORE HEADERONLY is terminating abnormally.\nFIM\n`), /não teve permissão/);
+});
+
+// ------- Backup do SQL Server montado do zero, no formato de fita -------
+const selar = (b, palavras) => { let x = 0; for (let i = 0; i < palavras - 1; i++) x ^= b.readUInt16LE(i * 2); b.writeUInt16LE(x, (palavras - 1) * 2); return b; };
+function pagina(numero, tipo) {
+  const p = Buffer.alloc(8192);
+  for (let i = 96; i < 8192; i++) p[i] = (i * 7 + numero) & 0xff;
+  p[0] = 1; p[1] = tipo;
+  p.writeUInt16LE(0x200, 4);
+  p.writeUInt32LE(numero, 32);
+  p.writeUInt16LE(1, 36);
+  p.writeUInt16LE(8096, 28); // sem registros: tudo livre
+  p.writeUInt16LE(96, 30);
+  if (tipo === 11) p.fill(0x40, 100, 8188); // mapa: tudo em uso
+  let soma = 0;
+  for (let s = 0; s < 16; s++) {
+    let x = 0;
+    for (let i = 0; i < 128; i++) x ^= p.readUInt32LE((s * 128 + i) * 4);
+    const g = 15 - s;
+    soma ^= g ? (x << g) | (x >>> (32 - g)) : x;
+  }
+  p.writeUInt32LE(soma >>> 0, 60);
+  return p;
+}
+function fluxo(nome, dados) {
+  const h = Buffer.alloc(22);
+  h.write(nome, 'latin1');
+  h.writeBigUInt64LE(BigInt(dados.length), 8);
+  const b = Buffer.concat([selar(h, 11), dados]);
+  return Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4)]);
+}
+function bloco(nome, ...fluxos) {
+  const h = Buffer.alloc(52);
+  h.write(nome, 'latin1');
+  h.writeUInt16LE(52, 8);
+  let b = Buffer.concat([selar(h, 26), ...fluxos]);
+  b = Buffer.concat([b, fluxo('SPAD', Buffer.alloc((1024 - ((b.length + 22) % 1024)) % 1024))]);
+  return Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+}
+function criarBak(alterar = () => {}) {
+  const paginas = [];
+  for (let n = 0; n < 32; n++) paginas.push(pagina(n, n === 1 ? 11 : 1));
+  alterar(paginas);
+  return Buffer.concat([bloco('TAPE'), bloco('SSET'), bloco('MSDA', fluxo('MQDA', Buffer.concat([Buffer.alloc(2), ...paginas]))), bloco('ESET')]);
+}
+
+test('SQL Server: lê o .bak sem SQL Server, com qualquer extensão', async () => {
+  const r = (await enviar('Max-Atualiza_LOJA.MAX', criarBak())).resultado;
+  assert.equal(r.situacao, 'ok');
+  assert.match(r.resumo, /32 páginas/);
+});
+
+test('SQL Server: acha um único bit trocado e diz a página', async () => {
+  const r = (await enviar('loja.bak', criarBak(p => { p[20][5000] ^= 1; }))).resultado;
+  assert.equal(r.situacao, 'corrompido');
+  assert.deepEqual(r.itens, [{ objeto: '', linha: '', pagina: '1:20', detalhe: 'página danificada (dados de tabela)' }]);
+});
+
+test('SQL Server: trecho zerado, arquivo cortado e cabeçalho danificado', async () => {
+  const zerado = (await enviar('loja.bak', criarBak(p => { for (let i = 8; i < 16; i++) p[i].fill(0); }))).resultado;
+  assert.equal(zerado.situacao, 'corrompido');
+  assert.equal(zerado.itens.length, 8);
+  const bom = criarBak();
+  assert.match((await enviar('loja.bak', bom.subarray(0, 100000))).resultado.resumo, /incompleto/);
+  assert.equal((await enviar('loja.bak', bom.subarray(0, bom.length - 1024))).resultado.situacao, 'corrompido');
+  const cab = Buffer.from(bom);
+  cab[1024 + 20] ^= 0xff;
+  assert.equal((await enviar('loja.bak', cab)).resultado.situacao, 'corrompido');
+});
+
+const leitura = (x) => TIPOS.sqlserver.interpretarLeitura({ paginas: 1000, semCodigo: 0, ruins: 0, zeradas: 0, naoLidas: 0, lista: [], erros: [], totalErros: 0, ligacoes: [], totalLigacoes: 0, contagens: [], terminou: true, ...x });
+
+test('SQL Server: banco sem código de conferência nunca vira "sem corrupção"', () => {
+  const r = leitura({ semCodigo: 900 });
+  assert.equal(r.situacao, 'rapida');
+  assert.match(r.resumo, /não vê todos os tipos de dano/);
+  assert.equal(leitura({ desconhecido: 'x' }), null, 'formato novo: não afirma nada');
+  assert.equal(leitura({ naoLidas: 900 }).situacao, 'inconclusivo');
+});
+
+test('SQL Server: mostra a tabela e a linha do erro', () => {
+  const r = leitura({ semCodigo: 900, totalErros: 1, erros: [{ tabela: 'cliente', indice: null, arquivo: 1, pagina: 310, registro: 5, coluna: 'cliId', faixa: [120, 122], texto: 'tamanho impossível' }] });
+  assert.equal(r.situacao, 'corrompido');
+  assert.match(r.resumo, /Tabela: cliente/);
+  assert.deepEqual(r.itens[0], { objeto: 'cliente', linha: 'cliId entre 120 e 122', pagina: '1:310:5', detalhe: 'tamanho impossível' });
+  const s = leitura({ contagens: [{ tabela: 'cliente', indice: 'IX', registros: 10, noIndice: 9 }] });
+  assert.match(s.titulo, /Suspeita/);
+  // Todos os índices diferentes da tabela: backup feito com o sistema em uso, não é suspeita.
+  assert.equal(leitura({ contagens: [{ tabela: 'cliente', indice: 'IX', registros: 10, noIndice: 9, todosDiferem: true }] }).situacao, 'ok');
+});
+
+test('SQL Server: a página estragada é achada mesmo sem código de conferência', async () => {
+  const r = (await enviar('loja.bak', criarBak(ps => { for (const p of ps) { p.writeUInt16LE(0, 4); p.writeUInt32LE(0, 60); } ps[9].writeUInt16LE(9000, 30); }))).resultado;
+  assert.equal(r.situacao, 'corrompido');
+  assert.equal(r.itens[0].pagina, '1:9');
+});
+
+test('SQL Server: lê a resposta do DBCC CHECKDB', () => {
+  const s = (t) => TIPOS.sqlserver.interpretarCompleta(`INSTANCIA|A\n${t}\nFIM\n`, 'MigradorDebug_x');
+  const fim = (a, b) => `MSG|8989|10|CHECKDB found ${a} allocation errors and ${b} consistency errors in database 'MigradorDebug_x'.`;
+  assert.equal(s(`ESTADO|ONLINE\nCHECKDB\n${fim(0, 0)}\nFIM_CHECKDB`).situacao, 'ok');
+  assert.equal(s('ESTADO|ONLINE\nCHECKDB').situacao, 'inconclusivo');
+  const r = s(`ESTADO|ONLINE\nCHECKDB\nMSG|8951|16|Table error: table 'cliente' (ID 37575172). Data row does not have a matching index row in the index 'IX_nome' (ID 2). Possible missing or invalid keys for the index row matching:\nMSG|8955|16|Data row (1:153:3) identified by (cliId = 57) with index values 'cliNome = 'ANA' and cliId = 57'.\nMSG|8928|16|Object ID 37575172, index ID 1, partition ID 7, alloc unit ID 7 (type In-row data): Page (1:200) could not be processed. See other errors for details.\n${fim(0, 2)}\nMSG|8958|10|repair_allow_data_loss is the minimum repair level for the errors found by DBCC CHECKDB (MigradorDebug_x).`);
+  assert.equal(r.situacao, 'corrompido');
+  assert.match(r.resumo, /2 erro/);
+  assert.deepEqual(r.itens, [
+    { msg: '8951', nivel: '16', objeto: 'cliente', linha: 'cliId = 57', pagina: '1:153:3', detalhe: 'linha falta num índice (IX_nome)' },
+    { msg: '8928', nivel: '16', objeto: 'cliente', linha: '', pagina: '1:200', detalhe: 'página ilegível' }
+  ]);
+  assert.equal(r.nivel, 'REPAIR_ALLOW_DATA_LOSS');
+  assert.equal(r.consertavel, true);
+  assert.deepEqual(r.objetos, ['37575172']);
+  assert.match(r.mensagens[0].cabecalho, /Msg 8951, Level 16/);
+  assert.throws(() => s('MSG|3169|16|The database was backed up on a server running version 16.'), /versão mais nova/);
+  assert.throws(() => s(`CHECKDB\n${fim(0, 0)}\nFIM_CHECKDB\nSOBROU`), /não consegui apagar/);
+});
+
+test('SQL Server: conserto só vale se o DBCC passar, e mostra as linhas perdidas', () => {
+  const s = (t) => TIPOS.sqlserver.interpretarConserto(t, 'MigradorDebug_x', 'a.bak');
+  const limpo = "CHECKDB\nMSG|8989|10|CHECKDB found 0 allocation errors and 0 consistency errors in database 'x'.\nFIM_CHECKDB\n";
+  const base = `INSTANCIA|A\nCONTA|A|dbo.venda|10\nCONTA|A|dbo.cliente|3\n${limpo}CONTA|D|dbo.venda|8\nCONTA|D|dbo.cliente|3\nPERDIDA|dbo.venda|venId = 7\nPERDIDA|dbo.venda|venId = 8\nORFAO|[dbo].[venda_item]|[itvVenId] = '7'\n`;
+  const r = s(`${base}COPIA_OK\nFIM\n`);
+  assert.equal(r.situacao, 'avisos');
+  assert.match(r.resumo, /2 registro/);
+  assert.deepEqual(r.itens.map(i => [i.objeto, i.linha]), [['venda', 'venId = 7'], ['venda', 'venId = 8'], ['venda_item', "itvVenId = '7'"]]);
+  assert.throws(() => s(`${base}FIM\n`), /não conseguiu gravar/);
+  assert.throws(() => s(`${base.replace('and 0 consistency', 'and 3 consistency')}COPIA_OK\nFIM\n`), /ainda tem erros/);
 });
 
 test('comparação nunca esconde perda', () => {

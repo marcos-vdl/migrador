@@ -16,6 +16,7 @@ let enderecoApp = null;
 // Só uma instância do app: abrir de novo traz a janela que já está aberta para a frente,
 // em vez de subir um segundo servidor e uma segunda janela.
 if (!app.requestSingleInstanceLock()) {
+  console.log('O Migrador já está aberto. Feche-o antes, senão continua rodando o código antigo (taskkill /F /IM electron.exe).');
   app.quit();
 } else {
   app.on('second-instance', () => {

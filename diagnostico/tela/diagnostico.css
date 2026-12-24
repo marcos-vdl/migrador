@@ -1,26 +1,52 @@
 /* Aba Diagnóstico. A classe "modo-diagnostico" no body decide tudo, sem mexer nos estilos do Migrador. */
-#painelDiagnostico { display: none; border-top: 2px solid #fff; padding-top: 16px; font-size: 13px; }
+#painelDiagnostico { display: none; border-top: 2px solid #fff; padding-top: 10px; font-size: 12px; }
 body.modo-diagnostico #painelDiagnostico { display: block; }
 body.modo-diagnostico #migradorForm,
 body.modo-diagnostico #resultado,
-body.modo-diagnostico .subtitulo { display: none !important; }
+body.modo-diagnostico .subtitulo,
+body.modo-diagnostico .win98-body > h1 { display: none !important; }
 body.modo-diagnostico .aba-tipo.ativa { background: #c0c0c0; color: #000; margin-top: 3px; padding-bottom: 4px; top: 0; }
 body.modo-diagnostico .aba-tipo.aba-diagnostico { background: #d4d0c8; color: #000080; margin-top: 0; padding-bottom: 7px; position: relative; top: 2px; }
 
-#painelDiagnostico p { margin: 0 0 12px; line-height: 1.45; }
-#painelDiagnostico button { font-size: 13px; padding: 9px 18px; }
+#painelDiagnostico p { margin: 0 0 8px; line-height: 1.45; }
+#painelDiagnostico button { font-size: 12px; padding: 6px 14px; }
 #painelDiagnostico button:focus-visible, #painelDiagnostico summary:focus-visible { outline: 1px dotted #000; outline-offset: -4px; }
-.diag-cartao { background: #fff; border: 2px solid; border-color: #808080 #fff #fff #808080; box-shadow: inset 1px 1px 0 #000; padding: 20px; }
-.diag-cartao h2 { font-size: 20px; margin: 0 0 6px; }
-.diag-cartao .diag-arquivo { color: #404040; font-size: 12px; margin-bottom: 14px; overflow-wrap: anywhere; }
+.diag-cartao { background: #fff; border: 2px solid; border-color: #808080 #fff #fff #808080; box-shadow: inset 1px 1px 0 #000; padding: 12px 14px; }
+.diag-cartao h2 { font-size: 16px; margin: 0 0 3px; }
+.diag-cartao .diag-arquivo { color: #404040; font-size: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .diag-cartao.ok h2 { color: #006000; }
 .diag-cartao.avisos h2 { color: #7a5200; }
 .diag-cartao.corrompido h2, .diag-cartao.erro h2 { color: #a00000; }
 .diag-cartao .win98-progress { width: 100%; }
-.diag-botoes { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.diag-botoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .diag-cartao details { margin-top: 12px; font-size: 12px; }
 .diag-cartao summary { cursor: pointer; color: #000080; }
-.diag-lista { max-height: 220px; overflow: auto; margin-top: 6px; }
+.diag-lista { max-height: 320px; overflow: auto; margin-top: 6px; }
+.diag-lista th { white-space: nowrap; }
 .diag-lista table { width: 100%; border-collapse: collapse; }
 .diag-lista th, .diag-lista td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid #d0d0d0; vertical-align: top; overflow-wrap: anywhere; }
 #diagSenha { width: 100%; max-width: 280px; padding: 6px 8px; border: 2px inset #808080; font-size: 13px; }
+
+/* Resultado do SQL Server, no estilo do SSMS */
+.diag-cartao.rapida h2 { color: #000080; }
+.sql-janela { border: 1px solid #808080; background: #fff; font-size: 11px; }
+.sql-consulta { padding: 5px 8px; border-bottom: 1px solid #a0a0a0; font: 12px Consolas, 'Courier New', monospace; overflow-wrap: anywhere; }
+.sql-consulta b { color: #0000ff; font: inherit; }
+.sql-consulta i { color: #008000; font: inherit; }
+.sql-abas { display: flex; background: #d4d0c8; border-bottom: 1px solid #a0a0a0; padding: 3px 3px 0; gap: 2px; }
+#painelDiagnostico .sql-abas button { padding: 4px 12px; font-size: 12px; font-weight: normal; background: #d4d0c8; border: 1px solid #a0a0a0; border-bottom: 0; box-shadow: none; }
+#painelDiagnostico .sql-abas button.ativa { background: #fff; margin-bottom: -1px; padding-bottom: 5px; }
+/* Ocupa só o que precisa e nunca passa da janela: quem rola é a grade, não a página. */
+.sql-grade, .sql-mensagens { max-height: max(130px, calc(100vh - 360px)); overflow: auto; }
+.sql-grade p { padding: 10px; }
+.sql-grade table { border-collapse: collapse; }
+.sql-grade th, .sql-grade td { border: 1px solid #d0d0d0; padding: 2px 7px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; text-align: left; white-space: nowrap; font-weight: normal; }
+.sql-grade thead th { background: #ece9d8; position: sticky; top: 0; box-shadow: inset 0 -1px 0 #a0a0a0; }
+.sql-grade tbody th { background: #ece9d8; text-align: right; color: #404040; }
+.sql-grade tbody tr:hover td { background: #000080; color: #fff; }
+.sql-grade td.nulo { background: #ffffe1; color: #606060; }
+.sql-mensagens { padding: 8px 10px; font: 12px/1.45 Consolas, 'Courier New', monospace; box-sizing: border-box; }
+.sql-mensagens > div { margin-bottom: 8px; overflow-wrap: anywhere; }
+.sql-mensagens .erro { color: #d00000; }
+.sql-status { display: flex; justify-content: space-between; gap: 12px; background: #ffffc0; border-top: 1px solid #a0a0a0; padding: 3px 10px; }
+.diag-etapa { display: flex; justify-content: space-between; gap: 12px; }
